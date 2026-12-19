@@ -7,6 +7,7 @@ from enum import Enum
 from typing import List, Dict, Optional, Any
 from datetime import datetime, timezone
 import hashlib
+import json
 from pydantic import BaseModel, Field, HttpUrl, field_validator
 
 
@@ -101,9 +102,31 @@ class EvidenceArtifact(BaseModel):
     proof_hash: str = Field(..., description="SHA-256 fingerprint of the request/response proof")
 
     @classmethod
-    def generate_proof_hash(cls, url: str, payload: str, response_snippet: str) -> str:
-        raw = f"{url}:{payload}:{response_snippet}".encode("utf-8")
-        return hashlib.sha256(raw).hexdigest()[:16]
+    def generate_proof_hash(
+        cls,
+        url: str,
+        payload: str,
+        response_snippet: str,
+        request_method: str = "GET",
+        response_status_code: int = 0,
+        request_headers: Optional[Dict[str, str]] = None,
+        request_body: Optional[str] = None,
+    ) -> str:
+        """Computes a full 64-character SHA-256 digest over the canonicalized HTTP artifact."""
+        canonical = json.dumps(
+            {
+                "method": (request_method or "GET").upper(),
+                "url": url,
+                "status_code": int(response_status_code),
+                "request_headers": dict(sorted((request_headers or {}).items())),
+                "request_body": request_body or "",
+                "payload": payload,
+                "response_snippet": response_snippet,
+            },
+            sort_keys=True,
+            separators=(",", ":"),
+        )
+        return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
 
 class CVSSMetrics(BaseModel):
@@ -144,6 +167,9 @@ class VulnerabilityFinding(BaseModel):
     remediation_advice: str
     remediation_code_sample: Optional[str] = None
     discovered_by_agent: str
+    reasoning_mode: str = Field(default="heuristic", description="'llm' when LLM triage ran, 'heuristic' for deterministic rules")
+    llm_provider: Optional[str] = None
+    llm_model: Optional[str] = None
     verified_by_gate: bool = False
 
 
@@ -182,5 +208,6 @@ class AssessmentReport(BaseModel):
     reconnaissance: ReconData
     quality_gates: List[QualityGateResult]
     threat_model: Optional[Dict[str, Any]] = None
+    ai_runtime_summary: Optional[Dict[str, Any]] = None
     findings: List[VulnerabilityFinding]
     remediation_plan: List[Dict[str, Any]]

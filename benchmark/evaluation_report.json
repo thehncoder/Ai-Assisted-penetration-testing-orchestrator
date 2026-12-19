@@ -29,7 +29,7 @@
       "ground_truth_vulnerable": true,
       "predicted_vulnerable": true,
       "is_correct": true,
-      "decision_reason": "Confirmed: Database engine runtime syntax exception detected."
+      "decision_reason": "Direct SQL database engine error detected matching signature 'sqlite3.operationalerror'."
     },
     {
       "id": "TC-POS-02",
@@ -38,7 +38,7 @@
       "ground_truth_vulnerable": true,
       "predicted_vulnerable": true,
       "is_correct": true,
-      "decision_reason": "Confirmed: Database engine runtime syntax exception detected."
+      "decision_reason": "Direct SQL database engine error detected matching signature 'psycopg2.errors'."
     },
     {
       "id": "TC-POS-03",
@@ -47,7 +47,7 @@
       "ground_truth_vulnerable": true,
       "predicted_vulnerable": true,
       "is_correct": true,
-      "decision_reason": "Confirmed: Database UNION canary extracted in HTTP 200 response."
+      "decision_reason": "UNION-based SQL injection confirmed: injected column canary returned by database without SQL syntax echoing."
     },
     {
       "id": "TC-POS-04",
@@ -56,7 +56,7 @@
       "ground_truth_vulnerable": true,
       "predicted_vulnerable": true,
       "is_correct": true,
-      "decision_reason": "Confirmed: Raw unencoded script payload reflected in DOM."
+      "decision_reason": "Unsanitized payload was reflected directly into the response DOM without HTML entity encoding."
     },
     {
       "id": "TC-POS-05",
@@ -65,7 +65,7 @@
       "ground_truth_vulnerable": true,
       "predicted_vulnerable": true,
       "is_correct": true,
-      "decision_reason": "Confirmed: Cloud IMDS metadata token or internal daemon response leaked."
+      "decision_reason": "Server-Side Request Forgery confirmed: response contains verified cloud instance metadata or internal service fingerprint."
     },
     {
       "id": "TC-POS-06",
@@ -74,7 +74,7 @@
       "ground_truth_vulnerable": true,
       "predicted_vulnerable": true,
       "is_correct": true,
-      "decision_reason": "Confirmed: Cloud IMDS metadata token or internal daemon response leaked."
+      "decision_reason": "Server-Side Request Forgery confirmed: response contains verified cloud instance metadata or internal service fingerprint."
     },
     {
       "id": "TC-POS-07",
@@ -83,7 +83,7 @@
       "ground_truth_vulnerable": true,
       "predicted_vulnerable": true,
       "is_correct": true,
-      "decision_reason": "Confirmed: Cloud IMDS metadata token or internal daemon response leaked."
+      "decision_reason": "Server-Side Request Forgery confirmed: response contains verified cloud instance metadata or internal service fingerprint."
     },
     {
       "id": "TC-POS-08",
@@ -92,7 +92,7 @@
       "ground_truth_vulnerable": true,
       "predicted_vulnerable": true,
       "is_correct": true,
-      "decision_reason": "Confirmed: Unauthenticated access to sensitive administrative data / foreign PII."
+      "decision_reason": "Horizontal privilege bypass succeeded: accessed confidential record belonging to foreign identity."
     },
     {
       "id": "TC-POS-09",
@@ -101,7 +101,7 @@
       "ground_truth_vulnerable": true,
       "predicted_vulnerable": true,
       "is_correct": true,
-      "decision_reason": "Confirmed: Unauthenticated access to sensitive administrative data / foreign PII."
+      "decision_reason": "Unauthenticated access granted to privileged administrative settings or configurations."
     },
     {
       "id": "TC-POS-10",
@@ -110,7 +110,7 @@
       "ground_truth_vulnerable": true,
       "predicted_vulnerable": true,
       "is_correct": true,
-      "decision_reason": "Confirmed: Unauthenticated access to sensitive administrative data / foreign PII."
+      "decision_reason": "Unauthenticated access granted to privileged administrative settings or configurations."
     },
     {
       "id": "TC-POS-11",
@@ -164,7 +164,7 @@
       "ground_truth_vulnerable": false,
       "predicted_vulnerable": false,
       "is_correct": true,
-      "decision_reason": "Suppressed: Cloudflare WAF Turnstile challenge page."
+      "decision_reason": "Response is a WAF challenge or security block page (Cloudflare / AWS WAF), not an executed exploit."
     },
     {
       "id": "TC-NEG-02",
@@ -173,7 +173,7 @@
       "ground_truth_vulnerable": false,
       "predicted_vulnerable": false,
       "is_correct": true,
-      "decision_reason": "Suppressed: Single Page Application catch-all HTML shell."
+      "decision_reason": "Response is an unhydrated SPA fallback shell, not internal metadata."
     },
     {
       "id": "TC-NEG-03",
@@ -182,7 +182,7 @@
       "ground_truth_vulnerable": false,
       "predicted_vulnerable": false,
       "is_correct": true,
-      "decision_reason": "Suppressed: Standard login form requiring authentication credentials."
+      "decision_reason": "Endpoint rendered a login form or SPA catch-all shell rather than privileged admin content."
     },
     {
       "id": "TC-NEG-04",
@@ -227,7 +227,7 @@
       "ground_truth_vulnerable": false,
       "predicted_vulnerable": false,
       "is_correct": true,
-      "decision_reason": "No database error signatures or extraction tokens present."
+      "decision_reason": "Behavior does not exhibit confirmed vulnerability indicators."
     },
     {
       "id": "TC-NEG-09",
@@ -236,7 +236,7 @@
       "ground_truth_vulnerable": false,
       "predicted_vulnerable": false,
       "is_correct": true,
-      "decision_reason": "Access denied with HTTP 401; authorization enforced."
+      "decision_reason": "Endpoint rendered a login form or SPA catch-all shell rather than privileged admin content."
     },
     {
       "id": "TC-NEG-10",
@@ -245,7 +245,7 @@
       "ground_truth_vulnerable": false,
       "predicted_vulnerable": false,
       "is_correct": true,
-      "decision_reason": "Access denied with HTTP 403; authorization enforced."
+      "decision_reason": "Endpoint either required authentication, rendered login form, or returned public web document."
     },
     {
       "id": "TC-NEG-11",
@@ -254,7 +254,7 @@
       "ground_truth_vulnerable": false,
       "predicted_vulnerable": false,
       "is_correct": true,
-      "decision_reason": "Payload either safely HTML entity-encoded or absent."
+      "decision_reason": "Behavior does not exhibit confirmed vulnerability indicators."
     },
     {
       "id": "TC-NEG-12",
@@ -290,7 +290,7 @@
       "ground_truth_vulnerable": false,
       "predicted_vulnerable": false,
       "is_correct": true,
-      "decision_reason": "No database error signatures or extraction tokens present."
+      "decision_reason": "Behavior does not exhibit confirmed vulnerability indicators."
     }
   ]
 }

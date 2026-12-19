@@ -152,10 +152,10 @@ class CVSSEngine:
             # Medium: Network, Low, None, Required, Scope Unchanged, High C, None I, None A -> 6.5
             return cls.create_metrics(av="N", ac="L", pr="N", ui="R", s="U", c="H", i="N", a="N")
         elif "jwt" in v or "auth" in v:
-            # High: Network, Low, None, None, Scope Unchanged, High C, High I, None A -> 9.1
+            # Critical: Network, Low, None, None, Scope Unchanged, High C, High I, None A -> 9.1
             return cls.create_metrics(av="N", ac="L", pr="N", ui="N", s="U", c="H", i="H", a="N")
         elif "misconfig" in v or "header" in v:
-            # Low: Network, Low, None, None, Scope Unchanged, Low C, None I, None A -> 5.3
-            return cls.create_metrics(av="N", ac="L", pr="N", ui="N", s="U", c="L", i="N", a="N")
+            # Low: Network, High, None, Required, Scope Unchanged, Low C, None I, None A -> 3.1
+            return cls.create_metrics(av="N", ac="H", pr="N", ui="R", s="U", c="L", i="N", a="N")
         else:
             return cls.create_metrics(av="N", ac="L", pr="N", ui="N", s="U", c="L", i="L", a="N")

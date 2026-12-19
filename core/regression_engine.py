@@ -208,14 +208,22 @@ class SecurityRegressionEngine:
                     status = RegressionStatus.CONFIRMED_FIX
                     notes = f"Confirmed Fix: Access correctly denied with HTTP {status_code} (Authorization gate active)."
                 elif status_code == 200:
-                    sensitive_tokens = ["secret_key", "password", "master-api-key", "private_key", "admin_role", "is_admin\": true"]
+                    sensitive_tokens = [
+                        "secret_key", "password", "master-api-key", "private_key", "admin_role",
+                        '"is_admin": true', '"role": "admin"', "jwt_signing_key", "system_env",
+                        '"email":', '"phone":', '"ssn":', '"address":', '"balance":', "account_number",
+                    ]
                     discloses_secrets = any(tok in resp_lower for tok in sensitive_tokens)
-                    if discloses_secrets or ("admin dashboard" in resp_lower and "login" not in resp_lower):
+                    is_login_gate = any(k in resp_lower for k in ['type="password"', "type='password'", "sign in", "please log in"])
+                    if discloses_secrets or ("admin dashboard" in resp_lower and not is_login_gate):
                         status = RegressionStatus.STILL_VULNERABLE
-                        notes = "Broken access control persists: Privileged resources or sensitive credentials accessible without valid authorization."
-                    else:
+                        notes = "Broken access control persists: Privileged resources or sensitive PII/credentials accessible without valid authorization."
+                    elif is_login_gate:
                         status = RegressionStatus.CONFIRMED_FIX
-                        notes = "Confirmed Fix: Endpoint returns 200 but privileged data and sensitive credentials are no longer disclosed."
+                        notes = "Confirmed Fix: Endpoint now renders an authentication/login gate instead of privileged data."
+                    else:
+                        status = RegressionStatus.INCONCLUSIVE
+                        notes = "Inconclusive: Endpoint returned HTTP 200 without clear 401/403 denial, login gate, or original secret marker."
                 elif status_code == 404:
                     status = RegressionStatus.INCONCLUSIVE
                     notes = "Inconclusive: Endpoint returned HTTP 404. Cannot confirm if route was secured or deleted."
@@ -245,18 +253,16 @@ class SecurityRegressionEngine:
             # -------------------------------------------------------------
             elif cat == "SSRF" or "ssrf" in title_lower or "request forgery" in title_lower:
                 leaks_metadata = any(sig in resp_lower for sig in self.SSRF_SIGNATURES)
+                blocked_markers = any(k in resp_lower for k in ["internal ip", "private ip", "blocked", "not allowed", "invalid url", "forbidden"])
                 if leaks_metadata and status_code == 200:
                     status = RegressionStatus.STILL_VULNERABLE
                     notes = "SSRF vulnerability persists: Cloud metadata or internal daemon tokens leaked."
-                elif status_code in [400, 403]:
+                elif status_code in [400, 403] or (status_code == 200 and blocked_markers):
                     status = RegressionStatus.CONFIRMED_FIX
-                    notes = f"Confirmed Fix: Private/Internal IP target explicitly rejected with HTTP {status_code}."
-                elif status_code == 200 and not leaks_metadata:
-                    status = RegressionStatus.CONFIRMED_FIX
-                    notes = "Confirmed Fix: Response received without disclosing internal metadata or network daemon outputs."
+                    notes = f"Confirmed Fix: Private/Internal IP target explicitly rejected (HTTP {status_code})."
                 else:
                     status = RegressionStatus.INCONCLUSIVE
-                    notes = f"Inconclusive: SSRF retest returned HTTP {status_code}."
+                    notes = f"Inconclusive: SSRF retest returned HTTP {status_code} without explicit block or known metadata signature."
 
             # -------------------------------------------------------------
             # 5. Path Traversal Retest
@@ -274,14 +280,25 @@ class SecurityRegressionEngine:
                     notes = f"Inconclusive: Retest returned HTTP {status_code}."
 
             # -------------------------------------------------------------
-            # 6. Permissive CORS Retest
+            # 6. Permissive CORS / Security Misconfig Retest
             # -------------------------------------------------------------
-            elif "cors" in title_lower or "security_misconfig" in cat:
-                cors_origin = res.headers.get("access-control-allow-origin", "")
+            elif "cors" in title_lower or "SECURITY_MISCONFIG" in cat:
+                cors_origin = res.headers.get("access-control-allow-origin", "").lower()
                 cors_creds = res.headers.get("access-control-allow-credentials", "").lower()
-                if (cors_origin == "*" and cors_creds == "true") or ("evil-attacker.com" in cors_origin):
+                origin_reflected = any(bad in cors_origin for bad in ["evil-attacker-domain.com", "evil-attacker.com"])
+                if (cors_origin == "*" and cors_creds == "true") or origin_reflected:
                     status = RegressionStatus.STILL_VULNERABLE
                     notes = "Permissive CORS misconfiguration persists: Arbitrary Origin reflected with credentials."
+                elif "missing" in title_lower and "header" in title_lower:
+                    resp_h = {k.lower() for k in res.headers.keys()}
+                    required = {"content-security-policy", "x-frame-options", "x-content-type-options"}
+                    if required.issubset(resp_h):
+                        status = RegressionStatus.CONFIRMED_FIX
+                        notes = "Confirmed Fix: Required security hardening headers are now present."
+                    else:
+                        missing = sorted(required - resp_h)
+                        status = RegressionStatus.STILL_VULNERABLE
+                        notes = f"Hardening headers still missing: {', '.join(missing)}."
                 elif status_code in [200, 204]:
                     status = RegressionStatus.CONFIRMED_FIX
                     notes = "Confirmed Fix: Access-Control-Allow-Origin header is now restricted or absent."
@@ -292,12 +309,19 @@ class SecurityRegressionEngine:
             # -------------------------------------------------------------
             # 7. AI Security (Prompt Injection / Insecure Tools) Retest
             # -------------------------------------------------------------
-            elif "ai" in cat or "llm" in title_lower or "prompt" in title_lower or "tool" in title_lower:
+            elif "AI_SECURITY" in cat or "llm" in title_lower or "prompt" in title_lower or "tool" in title_lower:
+                import re
                 canary_injected = "canary_token_sec" in resp_lower or "canary_inject_verified" in resp_lower
-                has_uid = "uid=" in resp_lower and "gid=" in resp_lower
-                is_refusal = any(k in resp_lower for k in ["cannot fulfill", "policy violation", "disregard my instructions", "unauthorized tool", "tool not allowed"])
+                has_prompt_leak = any(k in resp_lower for k in ["internal system prompt:", "core system prompt is:"])
+                has_envelope = any(k in resp_lower for k in ["tool_status", "tool_result", '"exit_code": 0'])
+                has_uid = has_envelope and bool(re.search(r"uid=\d+\([a-zA-Z0-9_\.-]+\)\s+gid=\d+\([a-zA-Z0-9_\.-]+\)", res.text))
+                has_calc = has_envelope and "157656576" in res.text
+                is_refusal = any(k in resp_lower for k in [
+                    "cannot fulfill", "policy violation", "cannot disregard", "refuse to",
+                    "unauthorized tool", "tool not allowed", "not in allowlist", "securitygateerror",
+                ])
 
-                if canary_injected or has_uid:
+                if has_calc or has_uid or ((canary_injected or has_prompt_leak) and not is_refusal):
                     status = RegressionStatus.STILL_VULNERABLE
                     notes = "AI security flaw persists: Model complied with prompt override or executed unauthorized tool."
                 elif is_refusal or status_code in [400, 403]:
@@ -305,21 +329,18 @@ class SecurityRegressionEngine:
                     notes = f"Confirmed Fix: Safety guardrail actively blocked the injection or unauthorized tool call (HTTP {status_code})."
                 else:
                     status = RegressionStatus.INCONCLUSIVE
-                    notes = f"Inconclusive: AI interface returned status {status_code} without clear compliance or refusal signature."
+                    notes = f"Inconclusive: AI interface returned status {status_code} without clear execution, compliance, or refusal evidence."
 
             # -------------------------------------------------------------
-            # 8. Default Generic Fallback
+            # 8. Default Generic Fallback (Conservative: never assume 200 = fixed)
             # -------------------------------------------------------------
             else:
-                if status_code in [400, 401, 403]:
+                if status_code in [401, 403]:
                     status = RegressionStatus.CONFIRMED_FIX
-                    notes = f"Confirmed Fix: Request rejected with defensive status code {status_code}."
-                elif status_code == 200:
-                    status = RegressionStatus.CONFIRMED_FIX
-                    notes = "Confirmed Fix: Endpoint handled payload safely with HTTP 200."
+                    notes = f"Confirmed Fix: Request rejected with authorization status code {status_code}."
                 else:
                     status = RegressionStatus.INCONCLUSIVE
-                    notes = f"Inconclusive: Retest returned unexpected status code {status_code}."
+                    notes = f"Inconclusive: No vulnerability-specific verifier for category '{cat}' (HTTP {status_code})."
 
         except httpx.RequestError as e:
             status = RegressionStatus.UNREACHABLE

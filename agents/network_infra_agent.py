@@ -5,6 +5,7 @@ and missing security hardening headers.
 """
 
 from typing import List, Dict, Any, Optional
+from urllib.parse import urlencode
 import httpx
 from agents.base_agent import BaseAgent
 from core.schemas import ServiceEndpoint, VulnerabilityFinding, ConfidenceLevel, TargetScope
@@ -155,7 +156,7 @@ app.add_middleware(CORSMiddleware, allow_origins=origins, allow_credentials=True
             for ep in endpoints:
                 if ep.surface_category == "STATIC":
                     continue
-                ep.tested_by_agents.append(self.name)
+                endpoint_responded = False
 
                 traversal_params = ep.parameters if ep.parameters else ["file", "path", "filename", "doc", "view", "page"]
                 traversal_payloads = [
@@ -167,6 +168,8 @@ app.add_middleware(CORSMiddleware, allow_origins=origins, allow_credentials=True
                     for payload in traversal_payloads:
                         probe_params = {p: payload}
                         res = await self._send_request(client, ep.method, ep.url, params=probe_params)
+                        if res is not None:
+                            endpoint_responded = True
                         if res is not None and res.status_code == 200:
                             # Skip WAF challenge / block pages
                             if any(k in res.text.lower() for k in ["just a moment...", "challenges.cloudflare.com", "cf-chl-widget", "attention required! | cloudflare"]):
@@ -179,7 +182,7 @@ app.add_middleware(CORSMiddleware, allow_origins=origins, allow_credentials=True
                             if is_passwd or is_win_ini:
                                 evidence = self.record_finding_evidence(
                                     method=ep.method,
-                                    url=f"{ep.url}?{p}={payload}",
+                                    url=f"{ep.url}?{urlencode(probe_params)}",
                                     status_code=res.status_code,
                                     payload=payload,
                                     response_body=res.text[:1000]
@@ -228,5 +231,8 @@ if not target_path.is_relative_to(safe_dir):
                                 findings.append(finding)
                                 ep.tested_vectors.append("PATH_TRAVERSAL")
                                 break
+
+                if endpoint_responded and self.name not in ep.tested_by_agents:
+                    ep.tested_by_agents.append(self.name)
 
         return findings

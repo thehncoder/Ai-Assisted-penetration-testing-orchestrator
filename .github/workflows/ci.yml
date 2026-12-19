@@ -36,6 +36,10 @@ jobs:
         run: |
           python -m pytest tests/ -v
 
-      - name: Run Ground-Truth Benchmark Evaluation
+      - name: Run Synthetic Corpus Benchmark
         run: |
           python benchmark/evaluate_benchmark.py
+
+      - name: Run End-to-End Pipeline Benchmark
+        run: |
+          python benchmark/evaluate_pipeline.py

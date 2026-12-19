@@ -16,6 +16,7 @@ from core.schemas import (
     AssessmentReport,
     QualityGateStatus
 )
+from core.config import DEFAULT_MIN_COVERAGE_THRESHOLD
 from core.evidence_vault import EvidenceVault
 from core.llm_brain import AIBrain
 from core.quality_gate import QualityGateEngine
@@ -36,15 +37,19 @@ class VAPTOrchestrator:
         self,
         scope: TargetScope,
         event_callback: Optional[Callable[[str, str, Dict[str, Any]], None]] = None,
-        transport: Optional[Any] = None
+        transport: Optional[Any] = None,
+        brain: Optional[AIBrain] = None,
+        min_coverage_threshold: float = DEFAULT_MIN_COVERAGE_THRESHOLD,
+        report_output_dir: str = "reports",
     ):
         self.scope = scope
         self.event_callback = event_callback or (lambda wave, msg, data: None)
         self.transport = transport
         self.vault = EvidenceVault()
-        self.brain = AIBrain()
-        self.quality_gate_engine = QualityGateEngine(min_coverage_threshold=80.0)
+        self.brain = brain or AIBrain()
+        self.quality_gate_engine = QualityGateEngine(min_coverage_threshold=min_coverage_threshold)
         self.threat_modeling_engine = ThreatModelingEngine()
+        self.report_output_dir = report_output_dir
 
         # Pipeline state
         self.recon_data: Optional[ReconData] = None
@@ -153,13 +158,23 @@ class VAPTOrchestrator:
             self.mapped_endpoints, self.raw_findings, self.vault
         )
 
-        # Self-correction check: If critical under-tested surfaces exist, trigger targeted re-dispatch
+        # Self-correction check: If under-tested surfaces exist, re-dispatch all specialist agents
         if under_tested:
             self._emit("WAVE 4", f"Quality gate flagged {len(under_tested)} under-tested surfaces. Initiating targeted re-dispatch pass...", {
                 "under_tested": [ep.url for ep in under_tested]
             })
-            targeted_pass = await web_agent.execute(under_tested)
-            self.raw_findings.extend(targeted_pass)
+            retry_results = await asyncio.gather(
+                web_agent.execute(under_tested),
+                auth_agent.execute(under_tested),
+                net_agent.execute(under_tested),
+                ai_agent.execute(under_tested),
+                return_exceptions=True,
+            )
+            for res in retry_results:
+                if isinstance(res, list):
+                    self.raw_findings.extend(res)
+                elif isinstance(res, Exception):
+                    self._emit("WARN", f"Re-dispatch exception: {str(res)}", {})
 
             # Re-evaluate Wave 4 gate after targeted pass
             gate4, verified, under_tested = self.quality_gate_engine.evaluate_testing_gate(
@@ -178,13 +193,14 @@ class VAPTOrchestrator:
         # WAVE 5: CVSS SCORING & EXECUTIVE REPORT GENERATION
         # =========================================================================
         self._emit("WAVE 5", "Generating CVSS v3.1 scores, remediation roadmap, and multi-format reports...", {})
-        reporter = ReporterAgent(output_dir="reports")
+        reporter = ReporterAgent(output_dir=self.report_output_dir)
         self.final_report = reporter.generate_report(
             scope=self.scope,
             recon=self.recon_data,
             quality_gates=self.quality_gates,
             findings=self.verified_findings,
-            threat_model=self.threat_model
+            threat_model=self.threat_model,
+            ai_runtime_summary=self.brain.get_status_summary(),
         )
 
         elapsed = round(time.time() - start_time, 2)

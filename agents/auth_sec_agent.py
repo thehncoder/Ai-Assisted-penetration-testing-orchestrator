@@ -33,13 +33,15 @@ class AuthSecAgent(BaseAgent):
                 if ep.surface_category == "STATIC":
                     continue
 
-                ep.tested_by_agents.append(self.name)
+                endpoint_responded = False
 
                 # Test 1: IDOR / Broken Object-Level Authorization
                 # If path or query contains numeric IDs (e.g. /api/users/1 or ?id=1 or ?user_id=2)
                 if any(k in ep.url.lower() for k in ["/user/", "/profile/", "/account/", "/order/", "/invoice/"]) or any(p in ["id", "user_id", "account_id"] for p in ep.parameters):
                     # Fetch baseline to verify if endpoint ignores ID or dynamically returns entity records
                     baseline_res = await self._send_request(client, "GET", ep.url)
+                    if baseline_res is not None:
+                        endpoint_responded = True
                     baseline_len = len(baseline_res.text.strip()) if baseline_res else 0
 
                     # Probe adjacent IDs
@@ -57,6 +59,8 @@ class AuthSecAgent(BaseAgent):
                             probe_params = {"id": test_id, "user_id": test_id}
 
                         res = await self._send_request(client, "GET", probe_url, params=probe_params)
+                        if res is not None:
+                            endpoint_responded = True
                         if res is not None and res.status_code == 200:
                             # Reject if response is identical to baseline without query param (parameter ignored)
                             if baseline_len > 0 and abs(len(res.text.strip()) - baseline_len) < 5 and not res.headers.get("content-type", "").startswith("application/json"):
@@ -70,7 +74,7 @@ class AuthSecAgent(BaseAgent):
                             if is_spa_catch_all:
                                 continue
 
-                            analysis = self.brain.analyze_vulnerability_hypothesis(
+                            analysis = await self.brain.analyze_vulnerability_hypothesis_async(
                                 probe_url, "id", test_id, res.status_code, res.text, "IDOR"
                             )
                             if analysis["is_vulnerable"]:
@@ -93,7 +97,7 @@ class AuthSecAgent(BaseAgent):
                                     http_method="GET",
                                     affected_parameter="id",
                                     cvss=cvss,
-                                    confidence=ConfidenceLevel.CERTAIN,
+                                    confidence=ConfidenceLevel(analysis.get("confidence", "CERTAIN")),
                                     description="Sensitive record object identifier is controllable without server-side tenant or session ownership verification.",
                                     plain_english_summary="The application checks that you are logged in, but fails to check whether you actually own the specific account or file you are trying to view. It is like checking someone's ID at an apartment building entrance, but letting them open any resident's apartment door just by turning the handle.",
                                     where_is_the_flaw=f"Endpoint 'GET {probe_url}' at record identifier '{test_id}'. The backend queries database rows directly by the client-provided ID without verifying if the record belongs to the active authenticated session.",
@@ -119,6 +123,9 @@ user_record = db.query(User).filter(User.id == target_id, User.tenant_id == curr
 if not user_record:
     raise HTTPException(status_code=403, detail="Access denied")""",
                                     discovered_by_agent=self.name,
+                                    reasoning_mode=analysis.get("reasoning_mode", "heuristic"),
+                                    llm_provider=analysis.get("llm_provider"),
+                                    llm_model=analysis.get("llm_model"),
                                     verified_by_gate=False
                                 )
                                 findings.append(finding)
@@ -129,6 +136,8 @@ if not user_record:
                 if ep.surface_category == "ADMIN" or "admin" in ep.url.lower():
                     # Request without credentials
                     res = await self._send_request(client, ep.method, ep.url, headers={"Authorization": ""})
+                    if res is not None:
+                        endpoint_responded = True
                     if res is not None and res.status_code == 200:
                         lower_txt = res.text.lower()
                         # Reject false positives:
@@ -143,6 +152,7 @@ if not user_record:
                             "cluster_topology", "debug_mode", "database_backend", "superadmin", "site administration",
                             "admin panel", "administrator", "control panel", "audit logs", "system configuration",
                             "manage roles", "admin portal", "cluster status", "active sessions", "manage users",
+                            "admin_dashboard", "\"api_keys\"",
                             "\"is_admin\": true", "\"role\": \"admin\"", "\"is_superuser\": true", "server status: active"
                         ]
                         has_admin_content = any(k in lower_txt for k in admin_indicators)
@@ -277,5 +287,8 @@ jwt.decode(token, SECRET_KEY, algorithms=["HS256"]) # strictly prohibit "none" "
                         )
                         findings.append(finding)
                         ep.tested_vectors.append("JWT_NONE")
+
+                if endpoint_responded and self.name not in ep.tested_by_agents:
+                    ep.tested_by_agents.append(self.name)
 
         return findings

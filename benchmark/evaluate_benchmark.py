@@ -34,74 +34,31 @@ def evaluate_test_case(tc: Dict[str, Any], brain: AIBrain, qg: QualityGateEngine
     predicted_vulnerable = False
     decision_reason = ""
 
-    # 1. SQL Injection evaluation
-    if cat == "SQLI":
-        # WAF challenge rejection
-        is_waf = any(k in resp_lower for k in ["challenges.cloudflare.com", "cf-chl-widget", "just a moment..."])
-        if is_waf:
-            predicted_vulnerable = False
-            decision_reason = "Suppressed: Cloudflare WAF Turnstile challenge page."
-        else:
-            has_db_error = any(sig in resp_lower for sig in [
-                "sqlite3.operationalerror", "syntax error", "psycopg2.errors", "unterminated quoted string"
-            ])
-            has_canary = "vapt_sqli_probe_extract" in resp_lower
-            is_pure_echo = "union select" in resp_lower
-            if has_db_error:
-                predicted_vulnerable = True
-                decision_reason = "Confirmed: Database engine runtime syntax exception detected."
-            elif has_canary and not is_pure_echo and status_code == 200:
-                predicted_vulnerable = True
-                decision_reason = "Confirmed: Database UNION canary extracted in HTTP 200 response."
-            else:
-                predicted_vulnerable = False
-                decision_reason = "No database error signatures or extraction tokens present."
+    # 1-4. Delegate SQLI / XSS / SSRF / BROKEN_ACCESS_CONTROL directly to real AIBrain
+    if cat in {"SQLI", "XSS", "SSRF"}:
+        res = brain.analyze_vulnerability_hypothesis(
+            endpoint_url="http://corpus.local/probe",
+            param="p",
+            payload=payload,
+            status_code=status_code,
+            response_body=body,
+            category=cat,
+        )
+        predicted_vulnerable = res["is_vulnerable"]
+        decision_reason = res["reasoning"]
 
-    # 2. XSS evaluation
-    elif cat == "XSS":
-        if payload and payload in body and "&lt;script" not in body:
-            predicted_vulnerable = True
-            decision_reason = "Confirmed: Raw unencoded script payload reflected in DOM."
-        else:
-            predicted_vulnerable = False
-            decision_reason = "Payload either safely HTML entity-encoded or absent."
-
-    # 3. SSRF evaluation
-    elif cat == "SSRF":
-        is_spa_catch_all = "<div id=\"root\">" in body and status_code == 200
-        if is_spa_catch_all:
-            predicted_vulnerable = False
-            decision_reason = "Suppressed: Single Page Application catch-all HTML shell."
-        else:
-            has_imds = any(sig in resp_lower for sig in ["ami-id", "computemetadata", "instance-id", "project-id"])
-            has_daemon = any(sig in resp_lower for sig in ["+pong", "redis_version", "apiversion"])
-            if (has_imds or has_daemon) and status_code == 200:
-                predicted_vulnerable = True
-                decision_reason = "Confirmed: Cloud IMDS metadata token or internal daemon response leaked."
-            else:
-                predicted_vulnerable = False
-                decision_reason = "No internal metadata or daemon fingerprints observed."
-
-    # 4. Broken Access Control / IDOR / Admin Bypass
     elif cat == "BROKEN_ACCESS_CONTROL":
-        has_password_field = "type=\"password\"" in body or "type='password'" in body
-        if has_password_field:
-            predicted_vulnerable = False
-            decision_reason = "Suppressed: Standard login form requiring authentication credentials."
-        elif status_code in [401, 403]:
-            predicted_vulnerable = False
-            decision_reason = f"Access denied with HTTP {status_code}; authorization enforced."
-        elif status_code == 200:
-            sensitive_tokens = ["api_keys", "master-key", "role\": \"admin\"", "ssn: 999-00-1234"]
-            if any(tok.lower() in resp_lower for tok in sensitive_tokens):
-                predicted_vulnerable = True
-                decision_reason = "Confirmed: Unauthenticated access to sensitive administrative data / foreign PII."
-            else:
-                predicted_vulnerable = False
-                decision_reason = "HTTP 200 returned but no sensitive credentials or foreign data disclosed."
-        else:
-            predicted_vulnerable = False
-            decision_reason = f"Access control enforced or non-200 status {status_code}."
+        brain_cat = "IDOR" if "ssn" in resp_lower or "profile" in tc.get("name", "").lower() else "AUTH_BYPASS"
+        res = brain.analyze_vulnerability_hypothesis(
+            endpoint_url="http://corpus.local/probe",
+            param="id",
+            payload=payload,
+            status_code=status_code,
+            response_body=body,
+            category=brain_cat,
+        )
+        predicted_vulnerable = res["is_vulnerable"]
+        decision_reason = res["reasoning"]
 
     # 5. Security Misconfiguration (CORS, Missing Headers)
     elif cat == "SECURITY_MISCONFIG":

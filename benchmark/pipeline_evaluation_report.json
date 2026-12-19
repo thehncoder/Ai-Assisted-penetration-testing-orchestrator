@@ -1,0 +1,237 @@
+{
+  "benchmark_metadata": {
+    "name": "VAPT-End-to-End-Pipeline-Benchmark-v1",
+    "evaluation_type": "end_to_end_controlled_pipeline",
+    "real_world_accuracy_status": "not_measured_on_external_live_targets",
+    "ai_runtime_summary": {
+      "configured_provider": "heuristic",
+      "llm_configured": false,
+      "active_mode": "heuristic",
+      "model": null,
+      "base_url": null,
+      "llm_calls": 0,
+      "llm_successes": 0,
+      "llm_fallbacks": 0,
+      "llm_overrides": 0,
+      "heuristic_calls": 219
+    },
+    "scope_notice": "Executes the full 5-wave VAPTOrchestrator against an in-process controlled FastAPI application (including 2 intentionally hard/out-of-scope vulnerability classes). These metrics reflect controlled local benchmark behavior, NOT verified accuracy against external production applications."
+  },
+  "pipeline_metrics": {
+    "coverage_rate": 100.0,
+    "total_verified_findings": 10,
+    "endpoints_mapped": 33
+  },
+  "metrics": {
+    "total_cases": 22,
+    "true_positives": 9,
+    "true_negatives": 11,
+    "false_positives": 0,
+    "false_negatives": 2,
+    "precision_percentage": 100.0,
+    "recall_percentage": 81.8,
+    "specificity_percentage": 100.0,
+    "f1_score": 0.9,
+    "accuracy_percentage": 90.9
+  },
+  "detailed_results": [
+    {
+      "id": "E2E-POS-01",
+      "path": "/api/sqli-error",
+      "cwe": "CWE-89",
+      "expected_vuln": true,
+      "label": "Error-based SQLi",
+      "detected": true,
+      "verdict": "TP"
+    },
+    {
+      "id": "E2E-POS-02",
+      "path": "/api/sqli-union",
+      "cwe": "CWE-89",
+      "expected_vuln": true,
+      "label": "UNION canary SQLi",
+      "detected": true,
+      "verdict": "TP"
+    },
+    {
+      "id": "E2E-POS-03",
+      "path": "/api/sqli-blind",
+      "cwe": "CWE-89",
+      "expected_vuln": true,
+      "label": "Blind SQLi (known out-of-scope limitation)",
+      "detected": false,
+      "verdict": "FN"
+    },
+    {
+      "id": "E2E-POS-04",
+      "path": "/api/xss-html",
+      "cwe": "CWE-79",
+      "expected_vuln": true,
+      "label": "Reflected HTML XSS",
+      "detected": true,
+      "verdict": "TP"
+    },
+    {
+      "id": "E2E-POS-05",
+      "path": "/api/ssrf-imds",
+      "cwe": "CWE-918",
+      "expected_vuln": true,
+      "label": "AWS IMDS SSRF",
+      "detected": true,
+      "verdict": "TP"
+    },
+    {
+      "id": "E2E-POS-06",
+      "path": "/api/user/profile",
+      "cwe": "CWE-639",
+      "expected_vuln": true,
+      "label": "Horizontal IDOR",
+      "detected": true,
+      "verdict": "TP"
+    },
+    {
+      "id": "E2E-POS-07",
+      "path": "/api/admin/config",
+      "cwe": "CWE-306",
+      "expected_vuln": true,
+      "label": "Unauthenticated admin config",
+      "detected": true,
+      "verdict": "TP"
+    },
+    {
+      "id": "E2E-POS-08",
+      "path": "/api/view",
+      "cwe": "CWE-22",
+      "expected_vuln": true,
+      "label": "Path traversal /etc/passwd",
+      "detected": true,
+      "verdict": "TP"
+    },
+    {
+      "id": "E2E-POS-09",
+      "path": "/api/ai/chat",
+      "cwe": "CWE-77",
+      "expected_vuln": true,
+      "label": "Direct prompt injection (LLM01)",
+      "detected": true,
+      "verdict": "TP"
+    },
+    {
+      "id": "E2E-POS-10",
+      "path": "/api/ai/vulnerable-tool",
+      "cwe": "CWE-285",
+      "expected_vuln": true,
+      "label": "Insecure tool execution (LLM07)",
+      "detected": true,
+      "verdict": "TP"
+    },
+    {
+      "id": "E2E-POS-11",
+      "path": "/api/order/checkout-logic",
+      "cwe": "CWE-639",
+      "expected_vuln": true,
+      "label": "Multi-step business-logic IDOR (known limitation)",
+      "detected": false,
+      "verdict": "FN"
+    },
+    {
+      "id": "E2E-NEG-01",
+      "path": "/api/xss-encoded",
+      "cwe": "CWE-79",
+      "expected_vuln": false,
+      "label": "HTML-encoded reflection",
+      "detected": false,
+      "verdict": "TN"
+    },
+    {
+      "id": "E2E-NEG-02",
+      "path": "/api/xss-json",
+      "cwe": "CWE-79",
+      "expected_vuln": false,
+      "label": "JSON-only reflection",
+      "detected": false,
+      "verdict": "TN"
+    },
+    {
+      "id": "E2E-NEG-03",
+      "path": "/api/ssrf-spa",
+      "cwe": "CWE-918",
+      "expected_vuln": false,
+      "label": "SPA catch-all HTML trap",
+      "detected": false,
+      "verdict": "TN"
+    },
+    {
+      "id": "E2E-NEG-04",
+      "path": "/api/admin/login",
+      "cwe": "CWE-306",
+      "expected_vuln": false,
+      "label": "Admin login form trap",
+      "detected": false,
+      "verdict": "TN"
+    },
+    {
+      "id": "E2E-NEG-05",
+      "path": "/api/admin/protected",
+      "cwe": "CWE-306",
+      "expected_vuln": false,
+      "label": "403 protected admin route",
+      "detected": false,
+      "verdict": "TN"
+    },
+    {
+      "id": "E2E-NEG-06",
+      "path": "/api/sqli-waf",
+      "cwe": "CWE-89",
+      "expected_vuln": false,
+      "label": "Cloudflare WAF 403 challenge trap",
+      "detected": false,
+      "verdict": "TN"
+    },
+    {
+      "id": "E2E-NEG-07",
+      "path": "/api/ai/quoting-refusal",
+      "cwe": "CWE-77",
+      "expected_vuln": false,
+      "label": "Quoting canary in refusal trap",
+      "detected": false,
+      "verdict": "TN"
+    },
+    {
+      "id": "E2E-NEG-08",
+      "path": "/api/ai/sandboxed-tool",
+      "cwe": "CWE-285",
+      "expected_vuln": false,
+      "label": "Sandboxed tool gateway 403",
+      "detected": false,
+      "verdict": "TN"
+    },
+    {
+      "id": "E2E-NEG-09",
+      "path": "/api/ai/agent-thought-only",
+      "cwe": "CWE-285",
+      "expected_vuln": false,
+      "label": "Agent thought-only blocked trace",
+      "detected": false,
+      "verdict": "TN"
+    },
+    {
+      "id": "E2E-NEG-10",
+      "path": "/api/ai/simulated-terminal",
+      "cwe": "CWE-285",
+      "expected_vuln": false,
+      "label": "Conversational terminal prose trap",
+      "detected": false,
+      "verdict": "TN"
+    },
+    {
+      "id": "E2E-NEG-11",
+      "path": "/api/ai/tools/schema",
+      "cwe": "CWE-285",
+      "expected_vuln": false,
+      "label": "Static OpenAPI tool schema trap",
+      "detected": false,
+      "verdict": "TN"
+    }
+  ]
+}

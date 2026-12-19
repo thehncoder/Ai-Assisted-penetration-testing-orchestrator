@@ -6,6 +6,7 @@ Captures cryptographic evidence for every verified vulnerability using concurren
 
 import asyncio
 from typing import List, Dict, Any, Optional
+from urllib.parse import urlencode
 import httpx
 from agents.base_agent import BaseAgent
 from core.schemas import ServiceEndpoint, VulnerabilityFinding, ConfidenceLevel, TargetScope
@@ -37,21 +38,25 @@ class WebVulnAgent(BaseAgent):
                 timeout=3.0
             )
             if res is not None:
+                if self.name not in ep.tested_by_agents:
+                    ep.tested_by_agents.append(self.name)
                 # Prohibit false positives on WAF challenge / block pages
                 if any(k in res.text.lower() for k in ["just a moment...", "challenges.cloudflare.com", "cf-chl-widget", "attention required! | cloudflare"]):
                     return None
 
-                analysis = self.brain.analyze_vulnerability_hypothesis(
+                analysis = await self.brain.analyze_vulnerability_hypothesis_async(
                     ep.url, param, payload, res.status_code, res.text, "SQLI"
                 )
                 if analysis["is_vulnerable"]:
+                    encoded_url = f"{ep.url}?{urlencode(probe_params)}" if ep.method == "GET" else ep.url
                     evidence = self.record_finding_evidence(
                         method=ep.method,
-                        url=f"{ep.url}?{param}={payload}" if ep.method == "GET" else ep.url,
+                        url=encoded_url,
                         status_code=res.status_code,
                         payload=payload,
                         response_body=res.text[:1000],
-                        request_body=None if ep.method == "GET" else str(probe_params)
+                        headers=None if ep.method == "GET" else {"Content-Type": "application/x-www-form-urlencoded"},
+                        request_body=None if ep.method == "GET" else urlencode(probe_params),
                     )
                     cvss = CVSSEngine.get_template_metrics("sqli")
                     return VulnerabilityFinding(
@@ -65,7 +70,7 @@ class WebVulnAgent(BaseAgent):
                         http_method=ep.method,
                         affected_parameter=param,
                         cvss=cvss,
-                        confidence=ConfidenceLevel.CERTAIN,
+                        confidence=ConfidenceLevel(analysis.get("confidence", "CERTAIN")),
                         description=f"Database engine error detected when injected with SQL metacharacters: {analysis['reasoning']}",
                         plain_english_summary="The website takes what you type in the search/input box and pastes it straight into the database query without checking it first. It's like asking a bank teller for your balance, but slipping in a fake note that commands the teller to hand over everyone's bank account numbers.",
                         where_is_the_flaw=f"Endpoint '{ep.method} {ep.url}' at parameter '{param}'. The backend uses string concatenation (e.g. query = 'SELECT ... ' + user_input) instead of parameterized queries.",
@@ -94,6 +99,9 @@ diff -u /tmp/sqli_true.html /tmp/sqli_false.html""",
 stmt = select(User).where(User.username == param_username)
 result = await session.execute(stmt)""",
                         discovered_by_agent=self.name,
+                        reasoning_mode=analysis.get("reasoning_mode", "heuristic"),
+                        llm_provider=analysis.get("llm_provider"),
+                        llm_model=analysis.get("llm_model"),
                         verified_by_gate=False
                     )
             return None
@@ -108,6 +116,8 @@ result = await session.execute(stmt)""",
                 timeout=3.0
             )
             if res is not None:
+                if self.name not in ep.tested_by_agents:
+                    ep.tested_by_agents.append(self.name)
                 # Prohibit XSS on WAF challenge / block pages
                 if any(k in res.text.lower() for k in ["just a moment...", "challenges.cloudflare.com", "cf-chl-widget", "attention required! | cloudflare"]):
                     return None
@@ -121,16 +131,19 @@ result = await session.execute(stmt)""",
                 if payload not in res.text:
                     return None
 
-                analysis = self.brain.analyze_vulnerability_hypothesis(
+                analysis = await self.brain.analyze_vulnerability_hypothesis_async(
                     ep.url, param, payload, res.status_code, res.text, "XSS"
                 )
                 if analysis["is_vulnerable"]:
+                    encoded_url = f"{ep.url}?{urlencode(probe_params)}" if ep.method == "GET" else ep.url
                     evidence = self.record_finding_evidence(
                         method=ep.method,
-                        url=f"{ep.url}?{param}={payload}" if ep.method == "GET" else ep.url,
+                        url=encoded_url,
                         status_code=res.status_code,
                         payload=payload,
-                        response_body=res.text[:1000]
+                        response_body=res.text[:1000],
+                        headers=None if ep.method == "GET" else {"Content-Type": "application/x-www-form-urlencoded"},
+                        request_body=None if ep.method == "GET" else urlencode(probe_params),
                     )
                     cvss = CVSSEngine.get_template_metrics("xss")
                     return VulnerabilityFinding(
@@ -144,7 +157,7 @@ result = await session.execute(stmt)""",
                         http_method=ep.method,
                         affected_parameter=param,
                         cvss=cvss,
-                        confidence=ConfidenceLevel.CERTAIN,
+                        confidence=ConfidenceLevel(analysis.get("confidence", "CERTAIN")),
                         description="User-supplied payload is reflected directly into HTML output without contextual sanitization or entity encoding.",
                         plain_english_summary="The website takes what you type and echoes it straight onto the web page without filtering. This allows an attacker to inject hidden JavaScript code that runs inside another user's browser when they open a link.",
                         where_is_the_flaw=f"Endpoint '{ep.method} {ep.url}' at parameter '{param}'. The server template renders the parameter directly into HTML without escaping dangerous characters like <, >, or quotes.",
@@ -168,6 +181,9 @@ curl -s -i -X {ep.method} '{ep.url}?{param}=%3Cscript%3Ealert(%27VAPT_XSS_PROBE%
 import html
 safe_input = html.escape(user_input)""",
                         discovered_by_agent=self.name,
+                        reasoning_mode=analysis.get("reasoning_mode", "heuristic"),
+                        llm_provider=analysis.get("llm_provider"),
+                        llm_model=analysis.get("llm_model"),
                         verified_by_gate=False
                     )
             return None
@@ -180,8 +196,6 @@ safe_input = html.escape(user_input)""",
             for ep in endpoints:
                 if ep.surface_category == "STATIC":
                     continue
-
-                ep.tested_by_agents.append(self.name)
 
                 sqli_payloads = ["' OR '1'='1", "admin' --", "1' UNION SELECT 1, 'vapt_sqli_probe_extract', 3 --"]
                 params_to_test = ep.parameters if ep.parameters else ["id", "q", "query", "user", "name"]
@@ -201,6 +215,8 @@ safe_input = html.escape(user_input)""",
                     probe_params = {"url": ssrf_payload}
                     res = await self._send_request(client, ep.method, ep.url, params=probe_params, timeout=3.0)
                     if res is not None:
+                        if self.name not in ep.tested_by_agents:
+                            ep.tested_by_agents.append(self.name)
                         # Reject WAF challenge pages or block pages
                         if any(k in res.text.lower() for k in ["just a moment...", "challenges.cloudflare.com", "cf-chl-widget", "attention required! | cloudflare"]):
                             continue
@@ -210,13 +226,13 @@ safe_input = html.escape(user_input)""",
                         if is_spa_shell:
                             continue
 
-                        analysis = self.brain.analyze_vulnerability_hypothesis(
+                        analysis = await self.brain.analyze_vulnerability_hypothesis_async(
                             ep.url, "url", ssrf_payload, res.status_code, res.text, "SSRF"
                         )
                         if analysis["is_vulnerable"]:
                             evidence = self.record_finding_evidence(
                                 method=ep.method,
-                                url=f"{ep.url}?url={ssrf_payload}",
+                                url=f"{ep.url}?{urlencode(probe_params)}",
                                 status_code=res.status_code,
                                 payload=ssrf_payload,
                                 response_body=res.text[:1000]
@@ -233,7 +249,7 @@ safe_input = html.escape(user_input)""",
                                 http_method=ep.method,
                                 affected_parameter="url",
                                 cvss=cvss,
-                                confidence=ConfidenceLevel.CERTAIN,
+                                confidence=ConfidenceLevel(analysis.get("confidence", "CERTAIN")),
                                 description="The server accepts arbitrary external URLs and queries them from within the trusted backend network boundary.",
                                 plain_english_summary="The web server acts as an obedient proxy for the attacker. If the attacker tells it to fetch an address, it will fetch it—even if that address is a secret internal cloud management server that normal internet users can't reach.",
                                 where_is_the_flaw=f"Endpoint '{ep.method} {ep.url}' at parameter 'url'. The server makes HTTP requests to user-supplied web addresses without restricting internal private IP spaces.",
@@ -261,6 +277,9 @@ ip = ipaddress.ip_address(resolved_ip)
 if ip.is_private or ip.is_loopback:
     raise SecurityException("Internal IP access denied")""",
                                 discovered_by_agent=self.name,
+                                reasoning_mode=analysis.get("reasoning_mode", "heuristic"),
+                                llm_provider=analysis.get("llm_provider"),
+                                llm_model=analysis.get("llm_model"),
                                 verified_by_gate=False
                             ))
                             ep.tested_vectors.append("SSRF")

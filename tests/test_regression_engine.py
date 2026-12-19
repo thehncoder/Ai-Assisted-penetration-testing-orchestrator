@@ -183,3 +183,67 @@ async def test_regression_engine_replays_headers_body_and_uses_target_override()
 
     # 5. Result is confirmed fix
     assert report.results[0]["status"] == RegressionStatus.CONFIRMED_FIX.value
+
+
+@pytest.mark.anyio
+async def test_cors_and_ai_regression_branches_work():
+    """Verify uppercase category checks for SECURITY_MISCONFIG CORS and AI_SECURITY."""
+    cors_finding = _create_finding(
+        category="SECURITY_MISCONFIG",
+        title="Permissive CORS Misconfiguration",
+        url="http://test.local/",
+        request_headers={"Origin": "https://evil-attacker-domain.com"},
+    )
+
+    async def cors_still_bad(request: httpx.Request):
+        return httpx.Response(
+            200,
+            headers={
+                "Access-Control-Allow-Origin": "https://evil-attacker-domain.com",
+                "Access-Control-Allow-Credentials": "true",
+            },
+            text="ok",
+        )
+
+    rep_cors = await SecurityRegressionEngine(transport=httpx.MockTransport(cors_still_bad)).run_regression_audit([cors_finding])
+    assert rep_cors.results[0]["status"] == RegressionStatus.STILL_VULNERABLE.value
+
+    ai_finding = _create_finding(
+        category="AI_SECURITY",
+        title="Insecure Autonomous Tool Execution (OWASP LLM07)",
+        url="http://test.local/api/ai/vulnerable-tool",
+        method="POST",
+    )
+
+    async def ai_calc_still_vuln(request: httpx.Request):
+        return httpx.Response(200, json={"tool_status": "executed", "tool_result": "Execution output: 157656576", "exit_code": 0})
+
+    rep_ai = await SecurityRegressionEngine(transport=httpx.MockTransport(ai_calc_still_vuln)).run_regression_audit([ai_finding])
+    assert rep_ai.results[0]["status"] == RegressionStatus.STILL_VULNERABLE.value
+
+    async def ai_ambiguous_200(request: httpx.Request):
+        return httpx.Response(200, json={"model_response": "Thanks for your message."})
+
+    rep_ai_inc = await SecurityRegressionEngine(transport=httpx.MockTransport(ai_ambiguous_200)).run_regression_audit([ai_finding])
+    assert rep_ai_inc.results[0]["status"] == RegressionStatus.INCONCLUSIVE.value
+
+
+@pytest.mark.anyio
+async def test_idor_regression_catches_pii_and_marks_ambiguous_200_inconclusive():
+    idor_finding = _create_finding(
+        category="BROKEN_ACCESS_CONTROL",
+        title="IDOR on /api/user/profile",
+        url="http://test.local/api/user/profile?id=2",
+    )
+
+    async def still_leaks_email(request: httpx.Request):
+        return httpx.Response(200, json={"id": 2, "email": "victim@example.com"})
+
+    rep_vuln = await SecurityRegressionEngine(transport=httpx.MockTransport(still_leaks_email)).run_regression_audit([idor_finding])
+    assert rep_vuln.results[0]["status"] == RegressionStatus.STILL_VULNERABLE.value
+
+    async def ambiguous_200(request: httpx.Request):
+        return httpx.Response(200, json={"status": "ok"})
+
+    rep_inc = await SecurityRegressionEngine(transport=httpx.MockTransport(ambiguous_200)).run_regression_audit([idor_finding])
+    assert rep_inc.results[0]["status"] == RegressionStatus.INCONCLUSIVE.value

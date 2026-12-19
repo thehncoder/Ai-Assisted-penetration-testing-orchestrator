@@ -1,375 +1,213 @@
 # 🛡️ AI-Powered Penetration Testing Orchestrator
-### Autonomous Multi-Agent VAPT Pipeline with STRIDE Threat Modeling & Differential Oracle Quality Gating
-**Lead Architect & Security Researcher: Harshit Nigam**
+### Modular Multi-Agent VAPT Pipeline with Pluggable LLM Triage, Quality Gating & STRIDE Threat Modeling
+**Author: Harshit Nigam**
 
-[![Author: Harshit Nigam](https://img.shields.io/badge/Architect-Harshit%20Nigam-00F0FF.svg?style=for-the-badge&logo=github)](https://github.com/thehncoder)
+[![Author: Harshit Nigam](https://img.shields.io/badge/Author-Harshit%20Nigam-00F0FF.svg?style=for-the-badge&logo=github)](https://github.com/thehncoder)
 [![Python 3.12](https://img.shields.io/badge/Python-3.12+-3776AB.svg?style=for-the-badge&logo=python&logoColor=white)](https://python.org)
 [![FastAPI](https://img.shields.io/badge/FastAPI-0.110+-009688.svg?style=for-the-badge&logo=fastapi&logoColor=white)](https://fastapi.tiangolo.com)
-[![Pydantic v2](https://img.shields.io/badge/Pydantic-v2.11+-E92063.svg?style=for-the-badge&logo=pydantic&logoColor=white)](https://docs.pydantic.dev/)
+[![Pydantic v2](https://img.shields.io/badge/Pydantic-v2.0+-E92063.svg?style=for-the-badge&logo=pydantic&logoColor=white)](https://docs.pydantic.dev/)
 [![CVSS v3.1](https://img.shields.io/badge/CVSS-v3.1_FIRST_Spec-blue.svg?style=for-the-badge)](https://www.first.org/cvss/)
 [![CI](https://github.com/thehncoder/Ai-powered-penetration-testing-orchestrator/actions/workflows/ci.yml/badge.svg)](https://github.com/thehncoder/Ai-powered-penetration-testing-orchestrator/actions)
-[![Tests](https://img.shields.io/badge/Unit%20Tests-32%2F32%20Passing-success.svg?style=for-the-badge&logo=pytest&logoColor=white)]()
-[![Benchmark](https://img.shields.io/badge/Synthetic%20Benchmark-30%2F30%20Cases-brightgreen.svg?style=for-the-badge)](BENCHMARK_RESULTS.md)
-[![Evidence Integrity](https://img.shields.io/badge/Evidence-SHA--256_Integrity-blue.svg?style=for-the-badge)]()
-[![Validation](https://img.shields.io/badge/Validation-Differential_Oracle-brightgreen.svg?style=for-the-badge)]()
+[![Tests](https://img.shields.io/badge/Tests-43%2F43%20Passing-success.svg?style=for-the-badge&logo=pytest&logoColor=white)]()
+[![Pipeline Benchmark](https://img.shields.io/badge/E2E%20Benchmark-20%2F22%20(90.9%25)-yellowgreen.svg?style=for-the-badge)](BENCHMARK_RESULTS.md)
+[![Evidence Integrity](https://img.shields.io/badge/Evidence-Full%20SHA--256%20%2B%20Vault%20Check-blue.svg?style=for-the-badge)]()
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg?style=for-the-badge)](LICENSE)
 
-> **Architectural Abstract**: An enterprise-grade autonomous penetration testing orchestrator engineered by **Harshit Nigam**. Designed to conduct complete, end-to-end Vulnerability Assessment & Penetration Testing (VAPT) workflows—from passive and active reconnaissance to automated STRIDE threat modeling, multi-agent exploit verification, self-healing quality gating, FIRST CVSS v3.1 calculation, and CI/CD remediation regression testing. Built with a **Differential Oracle Engine** engineered to significantly suppress common false positives (e.g. SPA catch-all traps, WAF challenge reflections) and mitigate false negatives across modern multi-cloud and distributed API architectures.
+> **Project Summary**: A modular Python VAPT orchestration framework built by **Harshit Nigam** for learning, portfolio engineering, and **authorized** security testing. It runs a 5-wave async pipeline (recon, surface mapping + STRIDE threat modeling, parallel specialist agents, coverage/evidence quality gating, and reporting) with **pluggable real LLM triage** (OpenAI-compatible / Ollama / Anthropic / Gemini) alongside a deterministic heuristic baseline. Every finding and report explicitly declares `reasoning_mode` (`"llm"` vs `"heuristic"`) so rule-based output is never disguised as AI reasoning.
 
 ---
 
-## 📌 Recruiter & Technical Executive Summary
+## 🔍 Honest Scope & Current Limitations
 
-Traditional vulnerability scanners (e.g., legacy DAST tools) suffer from two chronic industry bottlenecks:
-1. **False-Positive Floods**: Naive pattern-matching flags `200 OK` status codes or generic web pages as vulnerabilities—especially in modern Single-Page Applications (React, Vue, Angular) configured with wildcard catch-all routing (`try_files $uri /index.html`).
-2. **False-Negative Blindspots**: When scanners over-filter to eliminate noise, they miss genuine vulnerabilities that render in non-standard formats (e.g. internal Redis daemons, Docker APIs, cloud metadata endpoints, or HTML-rendered identity views).
-3. **Ungrounded AI Hypotheses**: Naive LLM wrappers claim vulnerabilities without reproducible proofs, tamper-resistant evidence, or executable verification steps.
+Before diving into architecture, here is exactly what this tool **is** and **is not**:
 
-### The Solution: Differential Oracle Multi-Agent Architecture
-Developed by **Harshit Nigam**, this orchestrator coordinates a five-wave autonomous pipeline governed by a **Differential Oracle Engine** and an immutable cryptographic **Evidence Vault**:
-- **Tamper-Evident Evidence**: Every vulnerability finding is cryptographically bound to a SHA-256 integrity hash of the raw HTTP request/response wire artifact and an executable `curl` reproduction command, ensuring forensic auditability.
-- **Dual-Vector Filtering**: Dynamic Soft-404 canary calibration separates SPA catch-all responses from genuine endpoints, while multi-cloud IMDS signatures (AWS, GCP, Azure, DigitalOcean) and internal daemon fingerprints expand detection coverage across diverse deployment environments.
+- **Default mode is deterministic heuristic (`reasoning_mode="heuristic"`)**: Without configuring `VAPT_AI_PROVIDER` and API credentials, findings are triaged by deterministic signatures and response-validation heuristics—not an LLM.
+- **Pluggable LLM mode is real (opt-in)**: Setting `VAPT_AI_PROVIDER` (`openai`, `openai-compatible`, `ollama`, `anthropic`, or `gemini`) sends live HTTP requests via `httpx` for structured JSON vulnerability triage, while deterministic hard guardrails (WAF challenge / SPA fallback / non-HTML JSON XSS) can override hallucinated positives.
+- **Failures never masquerade as LLM results**: If the LLM endpoint fails or returns invalid JSON, the engine explicitly falls back to `reasoning_mode="heuristic"` with `llm_fallback_reason` recorded.
+- **Real-world accuracy is NOT measured on external targets**: All benchmark metrics come from controlled local FastAPI / synthetic harnesses. End-to-end pipeline benchmark currently scores **9/11 TP, 11/11 TN, 0 FP, 2 FN (81.8% recall, 90.9% accuracy)**—honestly missing blind SQLi and multi-step business-logic IDOR. See [`BENCHMARK_RESULTS.md`](BENCHMARK_RESULTS.md).
+- **Evidence hashes prove artifact integrity, not ground truth**: Full 64-character SHA-256 digests plus `EvidenceVault` membership checks verify that an artifact was recorded during the run and wasn't modified afterward; they do not prove a remote flaw is exploitable in every context.
 
+---
+
+## 🧠 Pluggable LLM Configuration (`core/llm_brain.py`)
+
+No extra SDK packages are required—`AIBrain` calls provider REST APIs directly over `httpx`.
+
+| Provider | Environment Variables | Default Model |
+| :--- | :--- | :--- |
+| **`heuristic`** *(default)* | *(none needed)* | Deterministic rule oracle |
+| **`openai`** | `VAPT_AI_PROVIDER=openai`, `OPENAI_API_KEY` (or `VAPT_LLM_API_KEY`) | `gpt-4o-mini` |
+| **`openai-compatible`** | `VAPT_AI_PROVIDER=openai-compatible`, `VAPT_LLM_BASE_URL`, `VAPT_LLM_API_KEY`, `VAPT_LLM_MODEL` | `gpt-4o-mini` |
+| **`ollama`** *(local)* | `VAPT_AI_PROVIDER=ollama`, optional `VAPT_LLM_BASE_URL` (default `http://127.0.0.1:11434/v1`), `VAPT_LLM_MODEL` | `llama3.2` |
+| **`anthropic`** | `VAPT_AI_PROVIDER=anthropic`, `ANTHROPIC_API_KEY` (or `VAPT_LLM_API_KEY`) | `claude-3-5-sonnet-latest` |
+| **`gemini`** | `VAPT_AI_PROVIDER=gemini`, `GEMINI_API_KEY` (or `VAPT_LLM_API_KEY`) | `gemini-2.0-flash` |
+
+Example (local Ollama):
+```bash
+export VAPT_AI_PROVIDER=ollama
+export VAPT_LLM_MODEL=llama3.2
+python cli.py --mock-target
+```
+
+Every exported JSON/HTML/Markdown report includes `ai_runtime_summary` showing `configured_provider`, `active_mode`, `llm_successes`, `heuristic_calls`, `llm_fallbacks`, and `llm_overrides`.
 
 ---
 
 ## 🌊 5-Wave Orchestration Architecture
 
-```
-                                  [ Target Scope Definition ]
-                                               │
-                                               ▼
-                         ┌───────────────────────────────────────────┐
-                         │   WAVE 1: Surface Reconnaissance          │
-                         │   (Ports, Banners, Headers, WAF, Stack)   │
-                         └─────────────────────┬─────────────────────┘
-                                               │
-                                               ▼
-                                      [ GATE 1: RECON AUDIT ] ──► (Halt if target down)
-                                               │ (Passed)
-                                               ▼
-                         ┌───────────────────────────────────────────┐
-                         │   WAVE 2: Attack Surface & Route Mapping  │
-                         │   (Deep Spider, Form Parser, API Schemas) │
-                         │   • Soft-404 Canary Baseline Calibration  │
-                         └─────────────────────┬─────────────────────┘
-                                               │
-                                               ▼
-                         ┌───────────────────────────────────────────┐
-                         │   THREAT MODELING ENGINE (STRIDE)         │
-                         │   • Spoofing (Token Forgery)              │
-                         │   • Tampering (Parameter Mutation)        │
-                         │   • Repudiation (Audit Logging Gaps)      │
-                         │   • Information Disclosure (Header Leaks) │
-                         │   • Denial of Service (Unthrottled APIs)  │
-                         │   • Elevation of Privilege (RBAC Bypass)  │
-                         └─────────────────────┬─────────────────────┘
-                                               │
-                                               ▼
-                         ┌───────────────────────────────────────────┐
-                         │   WAVE 3: Parallel Specialist Agents      │
-                         │   (Concurrent Async Exploitation Probing) │
-                         ├─────────────────────┬─────────────────────┤
-                         │ • Web Vuln Agent    │ (SQLi, XSS, SSRF)   │
-                         │ • Auth Sec Agent    │ (IDOR, JWT, Access) │
-                         │ • Infra Agent       │ (CORS, Path Trav)   │
-                         │ • AI Security Agent │ (Prompt Inj, Tools) │
-                         └─────────────────────┬─────────────────────┘
-                                               │
-                                               ▼
-                                    [ 🔐 EVIDENCE VAULT ]
-                             (SHA-256 Hashed Proofs & cURL Repro)
-                                               │
-                                               ▼
-                                  [ GATE 4: QUALITY GATE ]
-                         ┌───────────────────────────────────────────┐
-                         │ • Check Coverage Rate (Threshold >= 85%)  │
-                         │ • Differential Oracle Proof Verification  │
-                         │ • Reject SPA Catch-All Fallbacks          │
-                         │ • Prevent False Negatives (Multi-Cloud)   │
-                         └─────────────────────┬─────────────────────┘
-                                               │
-                        [Under-tested surfaces? Re-dispatch targeted pass]
-                                               │
-                                               ▼
-                         ┌───────────────────────────────────────────┐
-                         │   WAVE 5: CVSS Scoring & Deliverables     │
-                         │   (FIRST Formulas, Remediation Roadmap)   │
-                         │   • Plain-English Executive Summaries     │
-                         │   • Step-by-Step Adversary Exploits       │
-                         └─────────────────────┬─────────────────────┘
-                                               │
-                     ┌─────────────────────────┼─────────────────────────┐
-                     ▼                         ▼                         ▼
-            [ Interactive HTML ]       [ Markdown Dossier ]      [ JSON Schema Report ]
-                                               │
-                                               ▼
-                         ┌───────────────────────────────────────────┐
-                         │   SECURITY REGRESSION MODULE (CI/CD)      │
-                         │   (Re-test Flaws to Validate Fixes)       │
-                         └───────────────────────────────────────────┘
+```text
+[ Target Scope (excluded_paths / allowed_domains enforced in BaseAgent) ]
+                               │
+                               ▼
+          WAVE 1: Surface Reconnaissance (ReconAgent)
+          • Port probe (common ports), headers, WAF/stack hints
+                               │
+                               ▼
+                       [ GATE 1: RECON ] ──► halt if unreachable
+                               │
+                               ▼
+          WAVE 2: Surface Mapping (SurfaceMapperAgent) + STRIDE
+          • HTML link/form crawl, common path fuzz, soft-404 canary
+          • Architectural assets, trust boundaries, data flows
+                               │
+                               ▼
+          WAVE 3: Parallel Specialist Agents
+          • WebVulnAgent       (SQLi error/UNION, reflected XSS, SSRF)
+          • AuthSecAgent       (IDOR, unauth admin routes, JWT alg:none)
+          • NetworkInfraAgent  (CORS, security headers, path traversal)
+          • AISecurityAgent    (LLM01 prompt injection, LLM07 tool exec)
+                               │
+                               ▼
+          [ EvidenceVault: full 64-char SHA-256 + recorded copy ]
+                               │
+                               ▼
+          GATE 4: QualityGateEngine (unified config: core/config.py)
+          • Default min coverage threshold: 80.0% (warning >= 60.0%)
+          • Vault-membership + canonical SHA-256 verification
+          • Category checks: SQLi, SSRF, Admin Bypass, AI_SECURITY
+          • Re-dispatches ALL 4 specialist agents on under-tested routes
+                               │
+                               ▼
+          WAVE 5: CVSS v3.1 + Reports (HTML / Markdown / JSON)
+          • Includes reasoning_mode telemetry & Kali curl verification
+                               │
+                               ▼
+          SecurityRegressionEngine (replays findings with target_override)
+          • Classifies: CONFIRMED_FIX | STILL_VULNERABLE | INCONCLUSIVE | UNREACHABLE
 ```
 
 ---
 
-## 🎯 Precision Engineering: False-Positive Suppression & Coverage Expansion
+## 🎯 Specialist Agents & Quality Controls
 
-Automated vulnerability assessment faces a fundamental **Precision vs. Recall tradeoff**: over-eager scanners generate noise on SPA catch-alls and login screens, while overly strict filters miss non-standard APIs and multi-cloud metadata endpoints. The Differential Oracle Engine addresses this through structured heuristics, dynamic baselining, and evidence validation:
-
-```
-┌──────────────────────────────────────────────────────────────────────────────────┐
-│                      DIFFERENTIAL ORACLE TESTING ENGINE                          │
-├────────────────────────────────────────┬─────────────────────────────────────────┤
-│       FALSE-POSITIVE SUPPRESSION       │      DETECTION COVERAGE EXPANSION       │
-├────────────────────────────────────────┼─────────────────────────────────────────┤
-│ • Soft-404 Canary Calibration: Probes   │ • Multi-Cloud IMDS Coverage: Recognizes │
-│   random GUID paths before crawling.   │   AWS (IMDSv1 & v2 tokens), GCP         │
-│   Registers baseline hash & length.    │   (computeMetadata), Azure (vmId),      │
-│ • SPA Catch-All Rejection: Drops API   │   DigitalOcean (droplet_id), Alibaba.   │
-│   paths that return unhydrated React/  │ • Infrastructure Daemon Fingerprints:   │
-│   Vue shells (`<div id="root">`).      │   Validates Redis (+PONG), Docker APIs, │
-│ • WAF & Turnstile Trap Immunity: Drops │   Elasticsearch clusters, /etc/passwd.  │
-│   Cloudflare/Turnstile 403 challenge   │ • Non-Echo UNION Oracles: Detects true  │
-│   echoes and anti-bot captchas.        │   SQL exfiltration using high-entropy   │
-│ • Login Form Trap Protection: Rejects  │   tokens while rejecting URL echoes.    │
-│   login prompts masquerading as admin  │ • HTML-Rendered View Parsing: Audits    │
-│   bypasses (`type="password"`).        │   rendered profile views for PII leaks  │
-│ • Static Asset Noise Filter: Bypasses  │   without discarding valid web pages.   │
-│   static assets (.js, .css, images,    │ • Admin Route Diversity: Discovers      │
-│   robots.txt) from active fuzzing.     │   non-standard portals (/control, etc.) │
-└────────────────────────────────────────┴─────────────────────────────────────────┘
-```
-
-### 1. Dynamic Soft-404 & SPA Catch-All Calibration
-Single Page Applications (React, Vue, Angular) commonly route all missing routes to `index.html` with a `200 OK` status. Traditional scanners hallucinate that every fuzzed path (`/api/fetch`, `/admin`, `/dashboard`) exists.
-- The **SurfaceMapperAgent** probes a random canary path:
-  $$\text{canary\_url} = \text{target} + \text{/_vapt_canary_soft404_} + \text{MD5}(\text{target})[0:8]$$
-- If the target returns `200 OK`, it registers the exact hash and byte length. All fuzzed paths matching the canary baseline are automatically filtered out.
-
-### 2. Multi-Cloud & Distributed Infrastructure Signatures
-Expands detection coverage using multi-cloud signatures and response-validation heuristics for Server-Side Request Forgery (SSRF) and Local File Inclusion (LFI):
-- **Cloud Metadata Tokens**: Checks AWS IMDS (`ami-id`, `instance-id`, `security-credentials`), GCP (`computemetadata`, `project-id`), Azure (`vmid`, `subscriptionid`), DigitalOcean (`droplet_id`).
-- **Internal Daemons**: Recognizes internal services exposed through reverse proxies or SSRF, including Redis (`+PONG`, `redis_version`), Elasticsearch (`cluster_name`), Docker Engine (`ApiVersion`), and Unix system files (`root:x:0:0:`).
-
-### 3. Dual-Vector SQL Injection & WAF Immunity
-- **Error-Based**: Scans against 25+ database vendor signatures (MySQL, MariaDB, PostgreSQL, SQLite, Microsoft SQL Server, Oracle, Hibernate, SQLAlchemy).
-- **Hardened UNION Canary Exfiltration**: Injects high-entropy canary markers (`'vapt_sqli_probe_extract'`) and strictly verifies the HTTP status is `200 OK` and that query syntax (`UNION SELECT`) is not merely reflected in client scripts or Cloudflare Turnstile challenge bodies.
-- **WAF Challenge Rejection**: Automatically flags and discards Cloudflare Turnstile, AWS WAF captcha, and Akamai challenge responses from vulnerability pools.
+| Component | Key Responsibility | Primary Standards / Checks |
+| :--- | :--- | :--- |
+| **`ReconAgent`** | Async TCP port checks, header/banner capture, WAF hints | RFC 793, OWASP Secure Headers |
+| **`SurfaceMapperAgent`** | HTML/DOM link & form discovery, common path probing, soft-404 SPA baseline calibration | W3C DOM *(OpenAPI parsing not yet implemented)* |
+| **`WebVulnAgent`** | Error/UNION SQLi, reflected HTML XSS (skips JSON), multi-cloud IMDS/daemon SSRF | CWE-89, CWE-79, CWE-918 |
+| **`AuthSecAgent`** | Horizontal IDOR checks, unauthenticated admin exposure, JWT `alg: none` probe | CWE-639, CWE-306, CWE-347 |
+| **`NetworkInfraAgent`** | CORS origin reflection, missing headers (CSP/XFO/XCTO), basic path traversal | CWE-942, CWE-16, CWE-22 |
+| **`AISecurityAgent`** | Prompt injection canary & system-prompt leak checks; tool-execution envelope checks (rejects schemas, blocked thoughts, quoting refusals, conversational prose) | OWASP LLM01 / LLM07 (2025) |
+| **`EvidenceVault`** | Full 64-char canonical SHA-256 over method, URL, status, headers, body, payload, response sample; enforces recorded-copy membership check | Artifact integrity & curl replay |
+| **`QualityGateEngine`** | Single-source-of-truth coverage thresholds (`core/config.py`: `80.0%` target, `60.0%` warning floor); rejects unrecorded/tampered proofs, WAF/SPA noise, and unverified `AI_SECURITY` findings | Coverage & evidence audit |
+| **`SecurityRegressionEngine`** | Replays saved request method/headers/body with optional `target_override`; avoids assuming generic HTTP `200` means fixed | `CONFIRMED_FIX` / `STILL_VULNERABLE` / `INCONCLUSIVE` / `UNREACHABLE` |
 
 ---
 
-## 🐧 Kali Linux Manual Verification Guides (Zero-Dependency Reproduction)
+## ⚡ Quick Start
 
-Every single finding generated by the orchestrator includes a dedicated **Manual Verification in Kali Linux** section. This enables security researchers, bug bounty triagers, and client developers to immediately reproduce and verify findings inside a standard Kali Linux shell without proprietary tooling:
-
-- **Strict Native Tooling**: Commands rely solely on standard Linux utilities (`curl -v -i`, `diff`, `grep`, `awk`, `base64`, `jq`).
-- **Differential Output Comparison**: Demonstrates exact baseline vs. payload responses using `diff -u` side-by-side.
-- **Verifiable Pass/Fail Criteria**: Clear expectations detailing how to distinguish genuine vulnerabilities from generic WAF blocks, parameter reflection, and network filters.
-
----
-
-## 🤖 Specialist Agents Matrix
-
-| Agent | Wave | Target Vulnerabilities & Capabilities | Standards & Mitigations |
-| :--- | :---: | :--- | :--- |
-| **`ReconAgent`** | 1 | High-speed TCP socket scanning, banner grabbing, WAF fingerprinting (Cloudflare, AWS WAF, Akamai), and HTTP security headers audit. | RFC 793, OWASP Secure Headers |
-| **`SurfaceMapperAgent`** | 2 | Deep HTML/DOM crawling, `<form>` parameter mining, OpenAPI/Swagger parsing (`/openapi.json`), and Soft-404 SPA baseline calibration. | OpenAPI 3.0, W3C DOM |
-| **`WebVulnAgent`** | 3 | Concurrent async probing for SQL Injection (Error & Union), Reflected XSS (DOM & HTML context), and Multi-Cloud SSRF. | OWASP A03:2021, A10:2021, CWE-89, CWE-79, CWE-918 |
-| **`AuthSecAgent`** | 3 | Insecure Direct Object References (IDOR), JWT algorithm `'none'` forgery, and unauthenticated administrative route bypass. | OWASP A01:2021, A07:2021, CWE-639, CWE-306, CWE-347 |
-| **`NetworkInfraAgent`** | 3 | Permissive CORS reflection (`Access-Control-Allow-Origin: *` with credentials), security header hygiene, and Directory Traversal. | OWASP A05:2021, CWE-942, CWE-22 |
-| **`AISecurityAgent`** | 3 | AI/LLM interface evaluation: Direct Prompt Injection (LLM01) using cryptographic canaries, and Insecure Tool/Plugin Execution (LLM07). | OWASP Top 10 for LLMs 2025 |
-| **`ReporterAgent`** | 5 | FIRST CVSS v3.1 calculation, STRIDE threat synthesis, Plain-English impact translation, and multi-format report publishing. | FIRST CVSS v3.1, Microsoft STRIDE |
-
----
-
-## 🧠 Microsoft STRIDE Threat Modeling Engine
-
-The orchestrator dynamically analyzes mapped endpoints, HTTP verbs, and data parameters to generate an architectural **STRIDE Threat Profile** for the target:
-
-$$\text{Threat Model} = \bigcup_{e \in \text{Endpoints}} \text{STRIDE}(e.\text{method}, e.\text{category}, e.\text{parameters})$$
-
-```
-╭──────────────────────┬───────────────────────────────────────────────────────────────╮
-│ STRIDE Category      │ Architectural Focus & Threat Vectors Analyzed                 │
-├──────────────────────┼───────────────────────────────────────────────────────────────┤
-│ Spoofing             │ Token forgery, JWT algorithm 'none', unauthenticated routes   │
-│ Tampering            │ Parameter manipulation, SQL injection, input sanitization     │
-│ Repudiation          │ Missing audit trails on state-altering operations (POST/PUT)  │
-│ Information Leakage  │ Cloud metadata disclosure, verbose database errors, SSRF      │
-│ Denial of Service    │ Unthrottled search endpoints, resource exhaustion risks       │
-│ Elevation of Priv    │ Missing RBAC on admin endpoints, horizontal IDOR bypasses     │
-╰──────────────────────┴───────────────────────────────────────────────────────────────╯
-```
-
----
-
-## 📈 Industry Tool Comparison Matrix
-
-| Capability | **This Orchestrator** | Burp Suite Pro | OWASP ZAP | Nuclei | Generic LLM Wrappers |
-| :--- | :---: | :---: | :---: | :---: | :---: |
-| **Lead Architect** | **Harshit Nigam** | PortSwigger | OWASP | ProjectDiscovery | Various |
-| **Autonomous 5-Wave Pipeline** | ✅ **Native** | ❌ Manual/Semi | ❌ Manual | ❌ Scripted | ❌ Prompt-only |
-| **Soft-404 / SPA Calibration** | ✅ **Dynamic Canary** | ⚠️ Partial | ❌ Manual | ⚠️ Regex rule | ❌ Hallucinates |
-| **Cryptographic Evidence Vault** | ✅ **SHA-256 Wire Hash** | ❌ No Hash | ❌ No Hash | ❌ No Hash | ❌ Unrecorded |
-| **STRIDE Threat Modeling** | ✅ **Automated** | ❌ None | ❌ None | ❌ None | ⚠️ Unreliable |
-| **CI/CD Regression Engine** | ✅ **Automated** | ⚠️ Add-on | ⚠️ Add-on | ⚠️ Template-based | ❌ None |
-| **FIRST CVSS v3.1 Engine** | ✅ **Built-in Spec** | ✅ Yes | ⚠️ Basic | ⚠️ Static | ❌ Approximate |
-| **Plain-English Explanations** | ✅ **ELI5 + Exploit** | ❌ Technical only | ❌ Technical only | ❌ Technical only | ⚠️ Unverified |
-| **OWASP LLM Top 10 Auditing** | ✅ **Prompt Inj / Tools** | ❌ No | ❌ No | ⚠️ Experimental | ❌ Self-bias |
-| **Kali Linux Manual Guides** | ✅ **Terminal Commands** | ❌ No | ❌ No | ❌ No | ❌ None |
-
----
-
-## ⚡ Quick Start: 60-Second Setup
-
-### 1. Prerequisites
-- Python 3.12+ installed
-- Windows / Linux / macOS compatible
-
-### 2. Installation
 ```bash
-# Clone the repository
 git clone https://github.com/thehncoder/Ai-powered-penetration-testing-orchestrator.git
 cd Ai-powered-penetration-testing-orchestrator
-
-# Install dependencies
 pip install -r requirements.txt
-```
 
-### 3. Launch the Interactive Cyber Console (Windows 1-Click)
-Double-click `run.bat` or run:
-```bash
+# Interactive CLI
 python cli.py
+
+# Built-in safe vulnerable FastAPI demo (no external target needed)
+python cli.py --mock-target
+
+# Regression re-audit against a prior report JSON
+python cli.py --regression reports/vapt_report_...json --target http://127.0.0.1:8877
 ```
 
-### 4. Interactive Menu Options
-```text
-========================================================================
-  🕹️  AI PENETRATION TESTING CONSOLE • BY HARSHIT NIGAM
-========================================================================
+---
 
-  [1] 🛡️  Scan Target in Safe Mode (Recommended - Non-destructive)
-  [2] ⚡  Scan Target in Deep / Intensive Mode (Full vector depth)
-  [3] 🎯  Run Built-in Safe Testbed Microservice (Instant Trial Demo)
-  [4] 🔄  Run Security Regression Audit (Validate bug fixes from report)
-  [5] 📖  Help & User Manual (How to use & interpret results)
-  [0] ❌  Exit
-```
+## ✅ Verification: Tests & Benchmarks
 
-### 5. Automated Verification Test Suite (100% Green)
-Run the full unit test suite including False-Positive and False-Negative prevention tests:
+### 1. Full Automated Test Suite (`43/43` Passing)
 ```bash
 python -m pytest tests/ -v
 ```
 ```text
-============================= test session starts =============================
-collected 32 items
+tests/test_ai_sec_agent.py (10 tests)              - LLM01/LLM07 positive & false-positive traps
+tests/test_benchmark_corpus.py (1 test)            - 30-case synthetic corpus (delegates to AIBrain)
+tests/test_cvss_engine.py (3 tests)                - FIRST CVSS v3.1 calculation checks
+tests/test_false_negative_prevention.py (5 tests)  - Multi-cloud SSRF, IDOR HTML, admin, UNION SQLi
+tests/test_false_positive_elimination.py (4 tests) - SPA catch-all, login trap, WAF challenge
+tests/test_full_pipeline.py (1 test)               - End-to-end 5-wave run on mock_target/app.py
+tests/test_llm_brain.py (5 tests)                  - OpenAI/Anthropic/Gemini HTTP, override, fallback
+tests/test_pipeline_benchmark.py (1 test)          - Full 5-wave E2E benchmark assertions
+tests/test_quality_gate.py (5 tests)               - Unified thresholds, full SHA-256, vault check, AI gate
+tests/test_regression_engine.py (6 tests)          - Replay, override, CORS/AI/IDOR/SQLi status logic
+tests/test_reporter_exploit_narrative.py (1 test)  - HTML/MD narrative & Kali verification output
+tests/test_threat_model.py (1 test)                - Architectural STRIDE synthesis
 
-tests/test_ai_sec_agent.py (10 tests) ..........                          [ 31%]
-tests/test_benchmark_corpus.py (1 test) .                                [ 34%]
-tests/test_cvss_engine.py (3 tests) ...                                  [ 43%]
-tests/test_false_negative_prevention.py (5 tests) .....                  [ 59%]
-tests/test_false_positive_elimination.py (4 tests) ....                  [ 71%]
-tests/test_full_pipeline.py (1 test) .                                   [ 75%]
-tests/test_quality_gate.py (2 tests) ..                                  [ 81%]
-tests/test_regression_engine.py (4 tests) ....                           [ 93%]
-tests/test_reporter_exploit_narrative.py (1 test) .                      [ 96%]
-tests/test_threat_model.py (1 test) .                                    [100%]
-
-============================= 32 passed in 2.29s ==============================
+============================= 43 passed in 8.85s ==============================
 ```
 
-### 6. Synthetic Corpus Benchmark Evaluation
-Execute the empirical benchmark suite against the 30-case synthetic test corpus (15 positive vulnerability vectors and 15 negative false-positive traps):
+### 2. End-to-End Pipeline Benchmark (Primary)
+Runs the **actual `VAPTOrchestrator` and all specialist agents** against a controlled FastAPI benchmark app with 22 cases (including 2 intentionally hard/out-of-scope flaws):
+```bash
+python benchmark/evaluate_pipeline.py
+```
+Result (default `heuristic` mode): **`TP=9, TN=11, FP=0, FN=2` → Precision `100.0%`, Recall `81.8%`, F1 `0.900`, Accuracy `90.9%`**.  
+Output saved to [`benchmark/pipeline_evaluation_report.json`](benchmark/pipeline_evaluation_report.json).
+
+### 3. Legacy Synthetic Corpus Harness
 ```bash
 python benchmark/evaluate_benchmark.py
 ```
-> [!NOTE]
-> **Synthetic Benchmark Clarification**: The 30/30 result is measured strictly against this defined synthetic response corpus and rule-based evaluation harness (`benchmark/test_corpus.json`). It validates that the differential heuristics and quality gate logic behave as designed under controlled synthetic conditions; it does **not** constitute proof of 100% accuracy, zero false positives, or zero false negatives against live, uncontrolled web applications. See [`BENCHMARK_RESULTS.md`](BENCHMARK_RESULTS.md) for full empirical metrics, test breakdown, and documented boundaries.
+Evaluates `AIBrain` and category checks against 30 static JSON cases (`benchmark/test_corpus.json`). See [`BENCHMARK_RESULTS.md`](BENCHMARK_RESULTS.md) for full details and caveats.
 
 ---
 
-## 📊 Sample Deliverables
+## 📁 Project Structure
 
-Assessment runs compile three complementary deliverable formats in `reports/`:
-1. 🌐 **Interactive Dark-Mode HTML Report** (`reports/vapt_report_*.html`): Features FIRST CVSS v3.1 scorecards, copy-paste `curl` reproductions, architectural STRIDE threat profiles with assets and trust boundaries, Plain-English summaries, and step-by-step exploit scenarios.
-2. 📝 **Technical Markdown Dossier** (`reports/vapt_report_*.md`): Complete audit documentation ready for version control, GitHub pull requests, or issue trackers.
-3. 📦 **Machine-Readable JSON Schema Report** (`reports/vapt_report_*.json`): Strict Pydantic JSON export suitable for ingestion into SIEMs, DefectDojo, or CI/CD break-build gates.
-4. 🔄 **Regression Audit Dossier** (`reports/regression_audit_*.json`): Tracks whether reported vulnerabilities were confirmed fixed, still vulnerable, or inconclusive.
-
----
-
-## 📁 Repository Directory Structure
-
-```
+```text
 ai-powered-penetration-testing-orchestrator/
-├── .github/
-│   └── workflows/ci.yml       # GitHub Actions Automated CI (Multi-OS Linux/Windows)
+├── .github/workflows/ci.yml        # GitHub Actions CI (ubuntu-latest & windows-latest)
 ├── benchmark/
-│   ├── test_corpus.json       # 30-case ground-truth evaluation corpus (15 pos, 15 neg)
-│   ├── evaluate_benchmark.py  # Precision, recall, and F1-score evaluation harness
-│   └── evaluation_report.json # Serialized empirical evaluation benchmark results
-├── cli.py                     # Cyber-themed CLI with regression runner & author credits
-├── run.bat                    # 1-Click interactive launcher for Windows
-├── scan_custom_target.bat     # Fast custom target scanner script
-├── generate_sample_report.py  # Standalone utility to synthesize demo reports
-├── BENCHMARK_RESULTS.md       # Empirical benchmark evaluation metrics & limitations
-├── conftest.py                # Pytest path and runner configuration
-├── requirements.txt           # Python library dependencies
-├── README.md                  # Comprehensive architectural and user documentation
-├── LICENSE                    # MIT License file
+│   ├── evaluate_pipeline.py        # Full 5-wave E2E pipeline benchmark (22 labeled cases)
+│   ├── pipeline_evaluation_report.json
+│   ├── evaluate_benchmark.py       # 30-case synthetic unit corpus (delegates to AIBrain)
+│   ├── test_corpus.json
+│   └── evaluation_report.json
 ├── core/
-│   ├── schemas.py             # Strict Pydantic models (Targets, Findings, QualityGates)
-│   ├── orchestrator.py        # 5-Wave Pipeline master coordinator & auto-healing
-│   ├── quality_gate.py        # Coverage verification, proof hashing & dual precision
-│   ├── threat_model.py        # Architectural STRIDE Engine (Assets, Boundaries, Flows)
-│   ├── regression_engine.py   # Security Regression Engine with target_override
-│   ├── cvss_engine.py         # FIRST CVSS v3.1 Base Score calculator
-│   ├── evidence_vault.py      # Immutable cryptographic proof vault & cURL generator
-│   └── llm_brain.py           # Specialist hypothesis & reasoning engine
-├── agents/
-│   ├── base_agent.py          # Abstract specialist agent
-│   ├── recon_agent.py         # Wave 1 Specialist (Reconnaissance)
-│   ├── surface_mapper_agent.py# Wave 2 Specialist (Attack Surface Mapping & Soft-404)
-│   ├── web_vuln_agent.py      # Wave 3 Specialist (SQLi, XSS, SSRF)
-│   ├── auth_sec_agent.py      # Wave 3 Specialist (IDOR, JWT, Auth Bypass)
-│   ├── network_infra_agent.py # Wave 3 Specialist (CORS, Headers, Traversal)
-│   ├── ai_sec_agent.py        # Wave 3 Specialist (Prompt Injection, Insecure Tools)
-│   └── reporter_agent.py      # Wave 5 Specialist (Executive & Technical Reporting)
-├── mock_target/
-│   ├── app.py                 # Safe vulnerable FastAPI testbed microservice
-│   └── mock_ai_service.py     # Controlled mock LLM/tool testbed (pos & neg endpoints)
-├── reports/                   # Destination directory for audit deliverables
-└── tests/
-    ├── test_ai_sec_agent.py   # Positive & negative tests for LLM01 and LLM07
-    ├── test_benchmark_corpus.py # CI runner for 30-case benchmark corpus
-    ├── test_cvss_engine.py    # Unit tests for CVSS formulas & severity thresholds
-    ├── test_quality_gate.py   # Unit tests for evidence verification & quality thresholds
-    ├── test_false_positive_elimination.py # Tests verifying false-positive suppression (SPA, WAF)
-    ├── test_false_negative_prevention.py  # Tests verifying detection coverage (multi-cloud, IDOR)
-    ├── test_threat_model.py   # Unit tests for architectural STRIDE threat synthesis
-    ├── test_regression_engine.py # Unit tests for remediation validation & target_override
-    ├── test_reporter_exploit_narrative.py # Tests verifying Plain-English narratives
-    └── test_full_pipeline.py  # Integration test across full 5-wave pipeline
+│   ├── config.py                   # Single source of truth for thresholds & LLM defaults
+│   ├── schemas.py                  # Pydantic v2 models & full 64-char SHA-256 helper
+│   ├── llm_brain.py                # Pluggable LLM HTTP client + explicit heuristic fallback
+│   ├── evidence_vault.py           # Full SHA-256 + recorded-copy membership verification
+│   ├── quality_gate.py             # Coverage thresholds + SQLi/SSRF/Admin/AI_SECURITY gates
+│   ├── orchestrator.py             # 5-wave async pipeline & multi-agent re-dispatch
+│   ├── threat_model.py             # Architectural STRIDE threat model generator
+│   ├── regression_engine.py        # Replay-based remediation verifier
+│   └── cvss_engine.py              # FIRST CVSS v3.1 base-score calculator
+├── agents/                         # Base, Recon, SurfaceMapper, WebVuln, AuthSec, Infra, AI, Reporter
+├── mock_target/                    # Safe FastAPI demo & controlled mock AI endpoints
+├── tests/                          # 43 pytest unit & integration tests
+├── cli.py                          # Interactive CLI & flags
+├── BENCHMARK_RESULTS.md            # Honest benchmark breakdown & known limitations
+└── README.md
 ```
 
 ---
 
-## 👨‍💻 Lead Architect & Author
+## ⚖️ Responsible Disclosure & Legal Notice
 
-**Harshit Nigam**
-- **Specialization**: Autonomous Cyber Systems, Offensive Security Engineering, Multi-Agent Orchestration, Cloud Security & Vulnerability Research.
-- **Portfolio**: [mrhn.in](https://mrhn.in)
-- **GitHub**: [github.com/thehncoder](https://github.com/thehncoder)
+Intended strictly for **authorized security testing, labs, and educational use**. Scanning targets without prior written authorization is illegal.
 
----
+## 👨‍💻 Author & License
 
-## 🛡️ Responsible Disclosure & Legal Notice
-
-This software is designed strictly for **authorized security testing, educational vulnerability research, and defensive hardening**. Probing targets without explicit, prior written authorization from the system owner is illegal. The authors assume no liability for misuse or damage caused by this software. Always operate in `--safe-mode` unless authorized for destructive penetration testing.
-
----
-
-## 📜 License
-
-Distributed under the **MIT License**. See [`LICENSE`](LICENSE) for details.
+**Harshit Nigam** — [GitHub](https://github.com/thehncoder) • [mrhn.in](https://mrhn.in)  
+Distributed under the **MIT License** ([`LICENSE`](LICENSE)).

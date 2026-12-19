@@ -35,7 +35,8 @@ class ReporterAgent:
         recon: ReconData,
         quality_gates: List[QualityGateResult],
         findings: List[VulnerabilityFinding],
-        threat_model: Optional[Any] = None
+        threat_model: Optional[Any] = None,
+        ai_runtime_summary: Optional[Dict[str, Any]] = None,
     ) -> AssessmentReport:
         # Calculate summary statistics
         crit = sum(1 for f in findings if f.severity == SeverityLevel.CRITICAL)
@@ -114,6 +115,7 @@ class ReporterAgent:
             reconnaissance=recon,
             quality_gates=quality_gates,
             threat_model=threat_model.model_dump() if hasattr(threat_model, 'model_dump') else threat_model,
+            ai_runtime_summary=ai_runtime_summary,
             findings=sorted_findings,
             remediation_plan=remediation_plan
         )
@@ -139,6 +141,7 @@ class ReporterAgent:
             f"**Generated**: `{report.generated_at.strftime('%Y-%m-%d %H:%M:%S UTC')}`  ",
             f"**Engineered by**: `Harshit Nigam`  ",
             f"**Attack Surface Coverage**: `{report.summary.coverage_rate}%`  ",
+            f"**Analysis Reasoning Mode**: `{(report.ai_runtime_summary or {}).get('active_mode', 'heuristic')}` (provider: `{(report.ai_runtime_summary or {}).get('configured_provider', 'heuristic')}`)  ",
             "",
             "## 📊 Executive Summary",
             f"- **Total Findings**: {report.summary.total_findings}",
@@ -542,6 +545,16 @@ class ReporterAgent:
       <div class="stat-card">
         <div class="stat-val" style="color: var(--pass);">{report.summary.coverage_rate}%</div>
         <div class="stat-lbl">Attack Surface Coverage</div>
+      </div>
+    </div>
+
+    <div class="card" style="padding: 14px 20px;">
+      <div style="font-size: 13px; color: var(--text-muted);">
+        Analysis Reasoning Mode: <strong style="color: #fff;">{html.escape(str((report.ai_runtime_summary or {}).get('active_mode', 'heuristic')).upper())}</strong>
+        • Provider: <code>{html.escape(str((report.ai_runtime_summary or {}).get('configured_provider', 'heuristic')))}</code>
+        • LLM Calls: <strong>{(report.ai_runtime_summary or {}).get('llm_successes', 0)}</strong>
+        • Heuristic Calls: <strong>{(report.ai_runtime_summary or {}).get('heuristic_calls', 0)}</strong>
+        • Fallbacks: <strong>{(report.ai_runtime_summary or {}).get('llm_fallbacks', 0)}</strong>
       </div>
     </div>
 

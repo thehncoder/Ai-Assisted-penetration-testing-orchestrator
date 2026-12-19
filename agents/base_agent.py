@@ -6,6 +6,7 @@ Provides async HTTP interaction, evidence harvesting, and schema validation.
 import asyncio
 from abc import ABC, abstractmethod
 from typing import List, Dict, Optional, Any
+from urllib.parse import urlparse
 import httpx
 from core.schemas import TargetScope, ServiceEndpoint, VulnerabilityFinding, EvidenceArtifact
 from core.evidence_vault import EvidenceVault
@@ -41,6 +42,20 @@ class BaseAgent(ABC):
             return httpx.AsyncClient(transport=self.transport, headers=self.DEFAULT_HEADERS, verify=False, timeout=timeout)
         return httpx.AsyncClient(headers=self.DEFAULT_HEADERS, verify=False, timeout=timeout, follow_redirects=True)
 
+    def is_in_scope(self, url: str) -> bool:
+        """Enforces TargetScope.excluded_paths and TargetScope.allowed_domains."""
+        parsed = urlparse(url)
+        path_lower = (parsed.path or "/").lower()
+        for excluded in self.scope.excluded_paths:
+            if excluded and path_lower.startswith(excluded.lower()):
+                return False
+        if self.scope.allowed_domains:
+            host = (parsed.hostname or "").lower()
+            allowed = {d.lower() for d in self.scope.allowed_domains}
+            if host and host not in allowed and not any(host.endswith(f".{d}") for d in allowed):
+                return False
+        return True
+
     async def _send_request(
         self,
         client: httpx.AsyncClient,
@@ -52,7 +67,10 @@ class BaseAgent(ABC):
         json_body: Optional[Any] = None,
         timeout: float = 10.0
     ) -> Optional[httpx.Response]:
-        """Safely executes HTTP request with timeout and error handling."""
+        """Safely executes HTTP request with scope check, timeout, and error handling."""
+        if not self.is_in_scope(url):
+            return None
+
         req_headers = dict(self.scope.custom_headers)
         if headers:
             req_headers.update(headers)
