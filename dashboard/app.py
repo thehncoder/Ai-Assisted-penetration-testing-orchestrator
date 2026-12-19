@@ -1,5 +1,5 @@
 """
-Professional Web Dashboard for AI-Powered Penetration Testing Orchestrator.
+Professional Web Dashboard for AI-Assisted Penetration Testing Orchestrator.
 
 Serves a dark-mode security operations console backed by real backend APIs:
   - Saved assessment reports (`reports/*.json`)

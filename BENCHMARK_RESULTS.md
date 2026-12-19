@@ -1,6 +1,6 @@
 # 📊 Benchmark Evaluation Results & Honest Limitations
 
-**AI-Powered Penetration Testing Orchestrator**  
+**AI-Assisted Penetration Testing Orchestrator**  
 **Author**: Harshit Nigam  
 **Last Verified Suite**: `52/52` pytest tests passing (verified locally & on GitHub Actions CI across `ubuntu-latest` and `windows-latest`)
 

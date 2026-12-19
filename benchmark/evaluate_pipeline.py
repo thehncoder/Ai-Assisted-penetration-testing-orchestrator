@@ -1,5 +1,5 @@
 """
-End-to-End Pipeline Benchmark Harness for AI-Powered Penetration Testing Orchestrator.
+End-to-End Pipeline Benchmark Harness for AI-Assisted Penetration Testing Orchestrator.
 
 Unlike the legacy static corpus script (`evaluate_benchmark.py`), this harness executes
 the COMPLETE 5-wave `VAPTOrchestrator` pipeline (ReconAgent, SurfaceMapperAgent,

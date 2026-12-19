@@ -1,5 +1,5 @@
 """
-Core Data Schemas and JSON Schema Validators for AI Penetration Testing Orchestrator.
+Core Data Schemas and JSON Schema Validators for AI-Assisted Penetration Testing Orchestrator.
 Enforces strict contracts between pipeline waves, autonomous agents, and quality gates.
 """
 

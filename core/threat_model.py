@@ -1,5 +1,5 @@
 """
-Architectural STRIDE Threat Modeling Engine for AI Penetration Testing Orchestrator.
+Architectural STRIDE Threat Modeling Engine for AI-Assisted Penetration Testing Orchestrator.
 Explicitly models assets, trust boundaries, data flows, threats, risk rationales,
 and mitigations mapped to STRIDE and relevant OWASP guidance.
 """

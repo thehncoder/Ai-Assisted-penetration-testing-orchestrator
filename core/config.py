@@ -1,6 +1,6 @@
 """
 Centralized configuration and single source of truth for thresholds and defaults
-across the AI-Powered Penetration Testing Orchestrator.
+across the AI-Assisted Penetration Testing Orchestrator.
 """
 
 # Quality Gate Coverage Thresholds (percentage)

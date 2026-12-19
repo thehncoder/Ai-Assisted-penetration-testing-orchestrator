@@ -1,5 +1,5 @@
 """
-Benchmark Evaluation Harness for AI Penetration Testing Orchestrator.
+Benchmark Evaluation Harness for AI-Assisted Penetration Testing Orchestrator.
 Evaluates the orchestrator's detection logic against a defined ground-truth corpus
 of positive vulnerability vectors and negative false-positive traps.
 Computes empirical Precision, Recall, Specificity, F1-Score, and records limitations.
@@ -139,7 +139,7 @@ def run_benchmark():
     tp = fp = tn = fn = 0
 
     print("=" * 76)
-    print("  📊 AI PENETRATION TESTING ORCHESTRATOR - SYNTHETIC BENCHMARK EVALUATION")
+    print("  📊 AI-ASSISTED PENETRATION TESTING ORCHESTRATOR - SYNTHETIC BENCHMARK EVALUATION")
     print(f"  Corpus:  {corpus['benchmark_metadata']['corpus_name']} (v{corpus['benchmark_metadata']['version']})")
     print("  Harness: Defined Synthetic Response Corpus & Rule-Based Test Harness")
     print("  Notice:  Evaluates deterministic rule/oracle behavior on controlled test cases;")

@@ -1,10 +1,10 @@
 @echo off
-title Scan Target - AI Penetration Testing Orchestrator
+title Scan Target - AI-Assisted Penetration Testing Orchestrator
 color 0B
 cd /d "%~dp0"
 
 echo ========================================================================
-echo   AI-POWERED PENETRATION TESTING ORCHESTRATOR - TARGET SCAN
+echo   AI-ASSISTED PENETRATION TESTING ORCHESTRATOR - TARGET SCAN
 echo   Multi-Agent VAPT Autonomous Pipeline - by Harshit Nigam
 echo ========================================================================
 echo.

@@ -1,5 +1,5 @@
 """
-Command Line Interface for AI-Powered Penetration Testing Orchestrator.
+Command Line Interface for AI-Assisted Penetration Testing Orchestrator.
 Provides cyber-themed terminal animations, live wave tracking, and telemetry tables.
 """
 
@@ -39,7 +39,7 @@ BANNER = """
   ███████║██║    ██║   ██║███████║██████╔╝   ██║   
   ██╔══██║██║    ╚██╗ ██╔╝██╔══██║██╔═══╝    ██║   
   ██║  ██║██║     ╚████╔╝ ██║  ██║██║        ██║   
-\033[1;35m  AI-POWERED PENETRATION TESTING ORCHESTRATOR\033[0m
+\033[1;35m  AI-ASSISTED PENETRATION TESTING ORCHESTRATOR\033[0m
   \033[2mMulti-Agent Autonomous VAPT Pipeline with Quality Gating\033[0m
   \033[38;5;244mby Harshit Nigam\033[0m
 """
@@ -284,7 +284,7 @@ def main():
         interactive_menu()
         return
 
-    parser = argparse.ArgumentParser(description="AI Penetration Testing Orchestrator CLI")
+    parser = argparse.ArgumentParser(description="AI-Assisted Penetration Testing Orchestrator CLI")
     parser.add_argument("--target", "-t", type=str, default="http://127.0.0.1:8877", help="Target URL or domain to audit")
     parser.add_argument("--mock-target", action="store_true", help="Launch built-in safe vulnerable testbed and audit it")
     parser.add_argument("--unsafe", action="store_true", help="Disable non-destructive safe mode")

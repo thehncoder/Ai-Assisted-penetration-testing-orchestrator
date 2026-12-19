@@ -1,5 +1,5 @@
 @echo off
-title AI-Powered Penetration Testing Orchestrator - by Harshit Nigam
+title AI-Assisted Penetration Testing Orchestrator - by Harshit Nigam
 color 0B
 cd /d "%~dp0"
 

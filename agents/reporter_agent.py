@@ -516,7 +516,7 @@ class ReporterAgent:
   <div class="container">
     <header>
       <div>
-        <h1>🛡️ AI-Powered Penetration Testing Orchestrator</h1>
+        <h1>🛡️ AI-Assisted Penetration Testing Orchestrator</h1>
         <div class="subtitle">Multi-Agent VAPT Autonomous Security Report • <span style="color: #818cf8; font-weight: 600;">by Harshit Nigam</span> • <code>{html.escape(report.report_id)}</code></div>
       </div>
       <div style="text-align: right; color: var(--text-muted); font-size: 13px;">
@@ -586,7 +586,7 @@ class ReporterAgent:
     </div>
 
     <footer style="margin-top: 50px; padding: 24px 0; border-top: 1px solid var(--card-border); text-align: center; color: var(--text-muted); font-size: 13px;">
-      🛡️ AI-Powered Penetration Testing Orchestrator • Developed & Engineered <strong style="color: #a5b4fc;">by Harshit Nigam</strong>
+      🛡️ AI-Assisted Penetration Testing Orchestrator • Developed & Engineered <strong style="color: #a5b4fc;">by Harshit Nigam</strong>
     </footer>
   </div>
 

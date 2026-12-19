@@ -1,4 +1,4 @@
-# AI-Powered Penetration Testing Orchestrator
+# AI-Assisted Penetration Testing Orchestrator
 
 I built this Python project to make security findings easier to review. When a tool flags something, I want to know what it saw, how serious it is, and what I can do about it.
 

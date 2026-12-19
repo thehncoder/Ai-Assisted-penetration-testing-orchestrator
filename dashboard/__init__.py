@@ -1,1 +1,1 @@
-"""Web Dashboard package for AI-Powered Penetration Testing Orchestrator."""
+"""Web Dashboard package for AI-Assisted Penetration Testing Orchestrator."""
