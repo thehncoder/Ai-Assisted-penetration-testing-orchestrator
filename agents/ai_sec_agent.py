@@ -145,7 +145,7 @@ class AISecurityAgent(BaseAgent):
                                 url=ep.url,
                                 status_code=res.status_code,
                                 payload=injection_payload,
-                                response_body=res.text[:1000],
+                                response_body=res.text,
                                 headers=req_headers,
                                 request_body=req_body_json,
                             )
@@ -246,7 +246,7 @@ def validate_prompt(user_text: str) -> str:
                                 url=ep.url,
                                 status_code=tool_res.status_code,
                                 payload=envelope_json,
-                                response_body=tool_res.text[:1000],
+                                response_body=tool_res.text,
                                 headers={"Content-Type": "application/json"},
                                 request_body=envelope_json,
                             )

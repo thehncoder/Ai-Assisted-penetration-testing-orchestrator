@@ -191,3 +191,35 @@ def test_quality_gate_rejects_quoted_refusal_ai_security_finding():
     )
     assert len(verified) == 0
     assert "unverified_ai_prompt_injection" in gate_res.rejection_reasons
+
+
+def test_evidence_vault_hashes_entire_response_body_beyond_2048_chars():
+    import hashlib
+    vault = EvidenceVault()
+
+    body_a = ("A" * 3000) + "TAIL_ORIGINAL" + ("Z" * 1000)
+    body_b = ("A" * 3000) + "TAIL_TAMPERED" + ("Z" * 1000)
+
+    ev_a = vault.record_evidence(
+        request_method="GET",
+        request_url="http://test.local/api/large",
+        response_status_code=200,
+        payload_applied="probe",
+        response_body=body_a,
+    )
+    ev_b = vault.record_evidence(
+        request_method="GET",
+        request_url="http://test.local/api/large",
+        response_status_code=200,
+        payload_applied="probe",
+        response_body=body_b,
+    )
+
+    # Display samples match (both truncated to 2048 'A's), yet full-body digests & proof hashes MUST differ!
+    assert ev_a.response_body_truncated is True
+    assert ev_a.response_body_sample == ev_b.response_body_sample
+    assert ev_a.response_body_length == len(body_a)
+    assert ev_a.response_body_sha256 == hashlib.sha256(body_a.encode("utf-8")).hexdigest()
+    assert ev_a.response_body_sha256 != ev_b.response_body_sha256
+    assert ev_a.proof_hash != ev_b.proof_hash
+    assert vault.verify_evidence(ev_a) is True

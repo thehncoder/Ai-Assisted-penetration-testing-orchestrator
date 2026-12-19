@@ -83,7 +83,7 @@ class AuthSecAgent(BaseAgent):
                                     url=probe_url,
                                     status_code=res.status_code,
                                     payload=f"IDOR Object Probe: {test_id}",
-                                    response_body=res.text[:1000]
+                                    response_body=res.text
                                 )
                                 cvss = CVSSEngine.get_template_metrics("idor")
                                 finding = VulnerabilityFinding(
@@ -165,7 +165,7 @@ if not user_record:
                             url=ep.url,
                             status_code=res.status_code,
                             payload="No Auth Header Probe",
-                            response_body=res.text[:1000]
+                            response_body=res.text
                         )
                         cvss = CVSSEngine.get_template_metrics("auth")
                         finding = VulnerabilityFinding(
@@ -243,7 +243,7 @@ async def require_admin_role(request: Request, call_next):
                             url=ep.url,
                             status_code=res.status_code,
                             payload=f"Bearer {none_jwt}",
-                            response_body=res.text[:1000]
+                            response_body=res.text
                         )
                         cvss = CVSSEngine.get_template_metrics("jwt")
                         finding = VulnerabilityFinding(

@@ -291,8 +291,17 @@ def main():
     parser.add_argument("--safe-mode", action="store_true", default=True, help="Enforce non-destructive safe mode (default: True)")
     parser.add_argument("--concurrency", "-c", type=int, default=5, help="Number of concurrent agent workers")
     parser.add_argument("--regression", "-r", type=str, default=None, help="Path to prior report JSON for remediation regression verification")
+    parser.add_argument("--dashboard", action="store_true", help="Launch local dark-mode web dashboard (127.0.0.1)")
+    parser.add_argument("--dashboard-port", type=int, default=8080, help="Port for local web dashboard (default: 8080)")
 
     args = parser.parse_args()
+
+    if args.dashboard:
+        import uvicorn
+        from dashboard.app import create_dashboard_app
+        print(colored(f" Launching AI VAPT Web Dashboard on http://127.0.0.1:{args.dashboard_port}", "cyan", attrs=["bold"]), flush=True)
+        uvicorn.run(create_dashboard_app(), host="127.0.0.1", port=args.dashboard_port, log_level="warning")
+        return
 
     transport = None
     if args.mock_target:

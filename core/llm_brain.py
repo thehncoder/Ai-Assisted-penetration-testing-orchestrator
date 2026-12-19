@@ -25,6 +25,7 @@ from core.config import (
     DEFAULT_LLM_MODELS,
     DEFAULT_LLM_TIMEOUT_SECONDS,
 )
+from core.redaction import redact_sensitive_text
 
 logger = logging.getLogger("AIBrain")
 
@@ -84,6 +85,7 @@ class AIBrain:
         base_url: Optional[str] = None,
         timeout: float = DEFAULT_LLM_TIMEOUT_SECONDS,
         transport: Optional[httpx.AsyncBaseTransport] = None,
+        redact_before_llm: bool = True,
     ):
         raw_provider = (provider or os.getenv("VAPT_AI_PROVIDER") or "heuristic").strip().lower()
         # Normalize legacy alias "autonomous" -> explicit "heuristic"
@@ -103,6 +105,13 @@ class AIBrain:
         self.base_url = raw_base.rstrip("/")
         self.timeout = timeout
         self.transport = transport
+        env_redact = os.getenv("VAPT_LLM_REDACT", "").strip().lower()
+        if env_redact in {"0", "false", "no"}:
+            self.redact_before_llm = False
+        elif env_redact in {"1", "true", "yes"}:
+            self.redact_before_llm = True
+        else:
+            self.redact_before_llm = redact_before_llm
 
         self.stats: Dict[str, int] = {
             "llm_calls": 0,
@@ -110,6 +119,7 @@ class AIBrain:
             "llm_fallbacks": 0,
             "llm_overrides": 0,
             "heuristic_calls": 0,
+            "redactions_applied": 0,
         }
 
     def _resolve_api_key(self, explicit_key: Optional[str]) -> Optional[str]:
@@ -145,6 +155,7 @@ class AIBrain:
             "active_mode": "llm" if (configured and self.stats["llm_successes"] > 0) else "heuristic",
             "model": self.model if configured else None,
             "base_url": self.base_url if configured else None,
+            "redact_before_llm": self.redact_before_llm,
             **self.stats,
         }
 
@@ -445,14 +456,30 @@ class AIBrain:
                 ),
             }
 
+        # Redact credentials, tokens, secrets, and PII before sending data to LLM endpoints
+        redaction_counts: Dict[str, int] = {}
+        if self.redact_before_llm:
+            safe_url, c1 = redact_sensitive_text(endpoint_url)
+            safe_payload, c2 = redact_sensitive_text(payload)
+            safe_response, c3 = redact_sensitive_text(response_body[:2000])
+            for c_map in (c1, c2, c3):
+                for k, v in c_map.items():
+                    redaction_counts[k] = redaction_counts.get(k, 0) + v
+            self.stats["redactions_applied"] += sum(redaction_counts.values())
+        else:
+            safe_url = endpoint_url
+            safe_payload = payload
+            safe_response = response_body[:2000]
+
         user_prompt = json.dumps(
             {
                 "category": category.upper(),
-                "endpoint_url": endpoint_url,
+                "endpoint_url": safe_url,
                 "parameter": param,
-                "payload": payload,
+                "payload": safe_payload,
                 "status_code": status_code,
-                "response_snippet": response_body[:2000],
+                "response_snippet": safe_response,
+                "redacted_fields": redaction_counts,
                 "deterministic_oracle": {
                     "is_vulnerable": heuristic["is_vulnerable"],
                     "confidence": heuristic["confidence"],
@@ -485,6 +512,8 @@ class AIBrain:
                     "llm_provider": self.provider,
                     "llm_model": self.model,
                     "llm_overridden": llm_overridden,
+                    "llm_redacted": bool(self.redact_before_llm),
+                    "redaction_counts": redaction_counts,
                     "llm_fallback_reason": None,
                 }
 
@@ -494,6 +523,8 @@ class AIBrain:
                 "llm_provider": self.provider,
                 "llm_model": self.model,
                 "llm_overridden": llm_overridden,
+                "llm_redacted": bool(self.redact_before_llm),
+                "redaction_counts": redaction_counts,
                 "llm_fallback_reason": None,
             }
         except Exception as exc:

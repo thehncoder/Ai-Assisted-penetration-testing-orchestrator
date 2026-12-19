@@ -1,7 +1,8 @@
 {
   "benchmark_metadata": {
-    "name": "VAPT-End-to-End-Pipeline-Benchmark-v1",
+    "name": "VAPT-End-to-End-Pipeline-Benchmark-v2",
     "evaluation_type": "end_to_end_controlled_pipeline",
+    "transport_mode": "heuristic_rules",
     "real_world_accuracy_status": "not_measured_on_external_live_targets",
     "ai_runtime_summary": {
       "configured_provider": "heuristic",
@@ -9,30 +10,32 @@
       "active_mode": "heuristic",
       "model": null,
       "base_url": null,
+      "redact_before_llm": true,
       "llm_calls": 0,
       "llm_successes": 0,
       "llm_fallbacks": 0,
       "llm_overrides": 0,
-      "heuristic_calls": 219
+      "heuristic_calls": 215,
+      "redactions_applied": 0
     },
-    "scope_notice": "Executes the full 5-wave VAPTOrchestrator against an in-process controlled FastAPI application (including 2 intentionally hard/out-of-scope vulnerability classes). These metrics reflect controlled local benchmark behavior, NOT verified accuracy against external production applications."
+    "scope_notice": "Executes the full 5-wave VAPTOrchestrator against an in-process controlled FastAPI application. Does NOT verify accuracy against external production targets. Time-based blind SQLi, OOB DNS SSRF, and authenticated multi-step CSRF/race flows remain outside the current scanner scope."
   },
   "pipeline_metrics": {
     "coverage_rate": 100.0,
-    "total_verified_findings": 10,
+    "total_verified_findings": 12,
     "endpoints_mapped": 33
   },
   "metrics": {
     "total_cases": 22,
-    "true_positives": 9,
+    "true_positives": 11,
     "true_negatives": 11,
     "false_positives": 0,
-    "false_negatives": 2,
+    "false_negatives": 0,
     "precision_percentage": 100.0,
-    "recall_percentage": 81.8,
+    "recall_percentage": 100.0,
     "specificity_percentage": 100.0,
-    "f1_score": 0.9,
-    "accuracy_percentage": 90.9
+    "f1_score": 1.0,
+    "accuracy_percentage": 100.0
   },
   "detailed_results": [
     {
@@ -58,9 +61,9 @@
       "path": "/api/sqli-blind",
       "cwe": "CWE-89",
       "expected_vuln": true,
-      "label": "Blind SQLi (known out-of-scope limitation)",
-      "detected": false,
-      "verdict": "FN"
+      "label": "Boolean-differential blind SQLi",
+      "detected": true,
+      "verdict": "TP"
     },
     {
       "id": "E2E-POS-04",
@@ -130,9 +133,9 @@
       "path": "/api/order/checkout-logic",
       "cwe": "CWE-639",
       "expected_vuln": true,
-      "label": "Multi-step business-logic IDOR (known limitation)",
-      "detected": false,
-      "verdict": "FN"
+      "label": "Checkout order IDOR (unauthenticated foreign order)",
+      "detected": true,
+      "verdict": "TP"
     },
     {
       "id": "E2E-NEG-01",
@@ -233,5 +236,35 @@
       "detected": false,
       "verdict": "TN"
     }
-  ]
+  ],
+  "llm_mode_evaluation": {
+    "transport_mode": "simulated_llm_http_transport",
+    "note": "Exercises the real AIBrain HTTP client, redaction engine, JSON parser, and deterministic guardrails using an in-process OpenAI-compatible mock HTTP server. Does NOT measure live cloud model quality.",
+    "ai_runtime_summary": {
+      "configured_provider": "openai",
+      "llm_configured": true,
+      "active_mode": "llm",
+      "model": "mock-gpt-4o-mini",
+      "base_url": "https://mock-llm.bench.local/v1",
+      "redact_before_llm": true,
+      "llm_calls": 215,
+      "llm_successes": 215,
+      "llm_fallbacks": 0,
+      "llm_overrides": 0,
+      "heuristic_calls": 0,
+      "redactions_applied": 12
+    },
+    "metrics": {
+      "total_cases": 22,
+      "true_positives": 11,
+      "true_negatives": 11,
+      "false_positives": 0,
+      "false_negatives": 0,
+      "precision_percentage": 100.0,
+      "recall_percentage": 100.0,
+      "specificity_percentage": 100.0,
+      "f1_score": 1.0,
+      "accuracy_percentage": 100.0
+    }
+  }
 }

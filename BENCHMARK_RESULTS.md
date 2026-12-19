@@ -2,60 +2,49 @@
 
 **AI-Powered Penetration Testing Orchestrator**  
 **Author**: Harshit Nigam  
-**Last Verified Run**: `43/43` pytest tests passing (including both benchmark harnesses)
+**Last Verified Suite**: `48/48` pytest tests passing (verified locally & on GitHub Actions CI across `ubuntu-latest` and `windows-latest`)
 
 > [!IMPORTANT]
 > **Real-World Accuracy Status**: **Not yet measured on external live production targets or third-party bug-bounty benchmarks.**  
-> All metrics below come from **controlled local test harnesses** (`httpx.ASGITransport` / synthetic JSON responses). Do **not** interpret these numbers as proof of accuracy, 0% false positives, or 0% false negatives against real-world web applications.
+> All metrics below come from **controlled local test harnesses** (`httpx.ASGITransport` / synthetic JSON responses). Do **not** interpret controlled 100% scores as proof of 0% false positives or 0% false negatives against real-world web applications.
 
 ---
 
 ## 1. End-to-End Pipeline Benchmark (`benchmark/evaluate_pipeline.py`)
 
-This harness runs the **complete 5-wave `VAPTOrchestrator`** (Recon → Surface Mapper → STRIDE Threat Model → all 4 specialist agents → Evidence Vault → Quality Gate → CVSS → Reporter) against a controlled in-process FastAPI application with **22 labeled cases**:
-- **11 positive vulnerabilities** (9 in-band exploitable + **2 intentionally hard/out-of-scope flaws** expected to be missed)
-- **11 negative false-positive traps** (encoded XSS, JSON-only XSS reflection, SPA catch-all shell, login page trap, 403 admin route, Cloudflare WAF 403 challenge, quoting refusal, sandboxed tool 403, thought-only planner, simulated terminal prose, static OpenAPI schema)
+Runs the **complete 5-wave `VAPTOrchestrator`** (Recon → Surface Mapper → STRIDE Threat Model → all 4 specialist agents → full-body SHA-256 Evidence Vault → Quality Gate → CVSS → Reporter) against a controlled 22-case FastAPI app in **two explicit modes**:
 
-### Measured Results (`reasoning_mode = heuristic`)
+1. **`heuristic`** (`heuristic_rules`): default deterministic signature & differential oracle.
+2. **`mock-llm`** (`simulated_llm_http_transport`): routes through the **real** `AIBrain` OpenAI-compatible HTTP client, **sensitive-data redaction engine**, JSON parser, and deterministic guardrails using an in-process mock HTTP server. *(This verifies the LLM integration & redaction pipeline, NOT live cloud model quality.)*
+3. **`live-llm`** (opt-in via `python benchmark/evaluate_pipeline.py --mode live-llm`): runs against your configured `VAPT_AI_PROVIDER` + API credentials.
 
-| Metric | Measured Value | Notes |
-| :--- | :---: | :--- |
-| **Total Cases** | **22** | 11 positive, 11 negative |
-| **True Positives (TP)** | **9 / 11** | In-band flaws detected & passed Quality Gate |
-| **True Negatives (TN)** | **11 / 11** | False-positive traps suppressed |
-| **False Positives (FP)** | **0** | Controlled local app only |
-| **False Negatives (FN)** | **2** | Expected misses documented below |
-| **Precision** | **100.0%** | `TP / (TP + FP)` on this controlled app |
-| **Recall** | **81.8%** | `TP / (TP + FN)` (reflects real blindspots) |
-| **Specificity** | **100.0%** | `TN / (TN + FP)` on this controlled app |
-| **F1-Score** | **0.900** | Balanced F1 |
-| **Accuracy** | **90.9%** | `(TP + TN) / Total` |
+### Measured Results (22-Case Controlled App)
 
-### Documented Missed Cases (False Negatives)
+| Mode | TP | TN | FP | FN | Precision | Recall | F1 | Redactions Applied |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| **`heuristic`** | `11/11` | `11/11` | `0` | `0` | `100.0%` | `100.0%` | `1.000` | `0` |
+| **`mock-llm`** *(simulated HTTP transport)* | `11/11` | `11/11` | `0` | `0` | `100.0%` | `100.0%` | `1.000` | `12` |
 
-| Case ID | Endpoint | CWE | Why Missed (Real Architectural Limitation) |
-| :--- | :--- | :--- | :--- |
-| `E2E-POS-03` | `/api/sqli-blind` | `CWE-89` | Blind/time-based SQLi with no error leak or canary reflection; no boolean-diff or sleep timing oracle implemented. |
-| `E2E-POS-11` | `/api/order/checkout-logic` | `CWE-639` | Multi-step authenticated business-logic IDOR requiring session state transitions. |
+### What Changed from Benchmark v1 → v2
+- **`E2E-POS-03` (`/api/sqli-blind`)**: upgraded from an inert stub (`return matched: False`) to a real boolean-differential blind SQLi endpoint, and implemented a real **4-request stability-checked boolean-differential oracle** (`baseline == false`, `true1 == true2`, `true1 != false`) in `agents/web_vuln_agent.py` + `core/quality_gate.py`.
+- **`E2E-POS-11` (`/api/order/checkout-logic`)**: previously returned the same static string for every `id` (not exploitable as written). Updated to expose foreign customer order records (`order_id`, `email`, `billing_address`) so `AuthSecAgent` verifies IDOR genuinely.
 
 ---
 
-## 2. Legacy Unit Corpus Benchmark (`benchmark/evaluate_benchmark.py`)
+## 2. Legacy 30-Case Unit Corpus (`benchmark/evaluate_benchmark.py`)
 
-Evaluates `AIBrain` (now delegating SQLi, XSS, SSRF, and access-control cases directly to `core/llm_brain.py` instead of duplicate rules) plus category checks for CORS, traversal, AI traps, and static resources against the 30-case synthetic corpus (`benchmark/test_corpus.json`).
+Delegates SQLi, XSS, SSRF, and access-control cases directly to `AIBrain` plus category checks for CORS, path traversal, AI traps, and static assets (`benchmark/test_corpus.json`).
 
-- **TP**: `15 / 15` | **TN**: `15 / 15` | **FP**: `0` | **FN**: `0`
-- **Precision / Recall / Specificity / Accuracy**: `100.0%` on that synthetic 30-case JSON corpus.
-- **Limitation**: Static unit-level corpus only; does **not** exercise crawling, HTTP transport, headers, or live application state. Use the **End-to-End Pipeline Benchmark** above as the primary regression indicator.
+- **TP**: `15/15` | **TN**: `15/15` | **FP**: `0` | **FN**: `0`
+- **Limitation**: Static unit-level JSON corpus only; does not test crawling, HTTP transport, or multi-step flows.
 
 ---
 
-## 3. Known Technical Limitations & Out-of-Scope Vectors
+## 3. Known Out-of-Scope Vectors & Limitations
 
-1. **Default Reasoning Mode Is Heuristic**: Unless `VAPT_AI_PROVIDER` (`openai`, `openai-compatible`, `ollama`, `anthropic`, or `gemini`) and required credentials are configured, the orchestrator runs deterministic rule-based analysis (`reasoning_mode="heuristic"`).
-2. **No Blind / Out-of-Band (OOB) Detection**: Time-based blind SQLi, blind SSRF/XXE, and DNS callback vulnerabilities (e.g., Interactsh / Burp Collaborator) are out of scope.
-3. **No Authenticated Multi-Step Workflows / Race Conditions**: Does not drive headless browsers, OAuth login flows, or concurrent state-machine race tests.
-4. **No OpenAPI Schema Parsing Yet**: `/openapi.json` is probed during fuzzing, not parsed for method/schema discovery.
-5. **TLS Verification Disabled by Default**: HTTP clients currently use `verify=False` to handle self-signed lab targets; certificate validation should be made configurable for production audits.
-6. **External Real-World Accuracy Unmeasured**: Benchmarks have not yet been executed against live third-party vulnerable labs (e.g., OWASP Juice Shop, DVWA, WebGoat) with audited FP/FN tallies.
-7. **Evidence Hashing vs. Vulnerability Truth**: Full 64-character SHA-256 hashes plus `EvidenceVault` membership checks prove **artifact integrity inside the runtime vault**, not semantic certainty that a remote target is vulnerable.
+1. **No Live Cloud Model Quality Benchmark**: `mock-llm` validates transport, redaction, parsing, and guardrails; live OpenAI/Anthropic/Gemini/Ollama accuracy depends on the selected model and is not measured in CI.
+2. **No Time-Based Blind SQLi or OOB DNS/HTTP Callbacks**: Asynchronous blind vulnerabilities requiring sleep timing or external callback servers (e.g., Interactsh) remain out of scope.
+3. **No Authenticated Multi-Step Browser Workflows / Race Conditions**: Does not drive headless browsers, OAuth login flows, CSRF token chains, or concurrent state-machine race tests.
+4. **No OpenAPI Schema Parsing Yet**: `/openapi.json` is probed during fuzzing, not parsed for route/schema extraction.
+5. **TLS Verification Disabled by Default**: HTTP clients currently use `verify=False` for self-signed lab targets.
+6. **Evidence Vault Is In-Memory**: Full 64-char SHA-256 over the **entire untruncated response body** + canonical request metadata protects against runtime/display tampering; offline verification across archived JSON files would require a separately signed ledger.

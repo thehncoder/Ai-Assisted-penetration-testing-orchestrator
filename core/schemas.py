@@ -96,10 +96,13 @@ class EvidenceArtifact(BaseModel):
     request_body: Optional[str] = None
     response_status_code: int
     response_headers: Dict[str, str] = Field(default_factory=dict)
-    response_body_sample: str = Field(..., description="Truncated proof of vulnerability reflection/execution")
+    response_body_sample: str = Field(..., description="Truncated display preview of vulnerability reflection/execution")
+    response_body_sha256: str = Field(default="", description="Full 64-char SHA-256 of the ENTIRE untruncated response body")
+    response_body_length: int = Field(default=0, description="Exact character length of the full untruncated response body")
+    response_body_truncated: bool = Field(default=False, description="True if display sample was truncated from full body")
     payload_applied: str = Field(..., description="The probe or exploit payload")
     curl_reproduction: str = Field(..., description="Executable curl command for verification")
-    proof_hash: str = Field(..., description="SHA-256 fingerprint of the request/response proof")
+    proof_hash: str = Field(..., description="Full 64-char SHA-256 fingerprint binding request, payload, sample, and full body digest")
 
     @classmethod
     def generate_proof_hash(
@@ -111,8 +114,10 @@ class EvidenceArtifact(BaseModel):
         response_status_code: int = 0,
         request_headers: Optional[Dict[str, str]] = None,
         request_body: Optional[str] = None,
+        response_body_sha256: Optional[str] = None,
+        response_body_length: int = 0,
     ) -> str:
-        """Computes a full 64-character SHA-256 digest over the canonicalized HTTP artifact."""
+        """Computes a full 64-character SHA-256 digest over the canonicalized HTTP artifact including full-body hash."""
         canonical = json.dumps(
             {
                 "method": (request_method or "GET").upper(),
@@ -122,6 +127,8 @@ class EvidenceArtifact(BaseModel):
                 "request_body": request_body or "",
                 "payload": payload,
                 "response_snippet": response_snippet,
+                "response_body_sha256": response_body_sha256 or hashlib.sha256(response_snippet.encode("utf-8")).hexdigest(),
+                "response_body_length": int(response_body_length or len(response_snippet)),
             },
             sort_keys=True,
             separators=(",", ":"),

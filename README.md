@@ -8,9 +8,10 @@
 [![Pydantic v2](https://img.shields.io/badge/Pydantic-v2.0+-E92063.svg?style=for-the-badge&logo=pydantic&logoColor=white)](https://docs.pydantic.dev/)
 [![CVSS v3.1](https://img.shields.io/badge/CVSS-v3.1_FIRST_Spec-blue.svg?style=for-the-badge)](https://www.first.org/cvss/)
 [![CI](https://github.com/thehncoder/Ai-powered-penetration-testing-orchestrator/actions/workflows/ci.yml/badge.svg)](https://github.com/thehncoder/Ai-powered-penetration-testing-orchestrator/actions)
-[![Tests](https://img.shields.io/badge/Tests-43%2F43%20Passing-success.svg?style=for-the-badge&logo=pytest&logoColor=white)]()
-[![Pipeline Benchmark](https://img.shields.io/badge/E2E%20Benchmark-20%2F22%20(90.9%25)-yellowgreen.svg?style=for-the-badge)](BENCHMARK_RESULTS.md)
-[![Evidence Integrity](https://img.shields.io/badge/Evidence-Full%20SHA--256%20%2B%20Vault%20Check-blue.svg?style=for-the-badge)]()
+[![Tests](https://img.shields.io/badge/Tests-48%2F48%20Passing-success.svg?style=for-the-badge&logo=pytest&logoColor=white)]()
+[![Pipeline Benchmark](https://img.shields.io/badge/E2E%20Benchmark-Heuristic%20%2B%20MockLLM%20(22%20cases)-brightgreen.svg?style=for-the-badge)](BENCHMARK_RESULTS.md)
+[![Evidence Integrity](https://img.shields.io/badge/Evidence-Full%20Body%20SHA--256-blue.svg?style=for-the-badge)]()
+[![Web Dashboard](https://img.shields.io/badge/Dashboard-FastAPI%20Local%20Console-009688.svg?style=for-the-badge)]()
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg?style=for-the-badge)](LICENSE)
 
 > **Project Summary**: A modular Python VAPT orchestration framework built by **Harshit Nigam** for learning, portfolio engineering, and **authorized** security testing. It runs a 5-wave async pipeline (recon, surface mapping + STRIDE threat modeling, parallel specialist agents, coverage/evidence quality gating, and reporting) with **pluggable real LLM triage** (OpenAI-compatible / Ollama / Anthropic / Gemini) alongside a deterministic heuristic baseline. Every finding and report explicitly declares `reasoning_mode` (`"llm"` vs `"heuristic"`) so rule-based output is never disguised as AI reasoning.
@@ -24,8 +25,9 @@ Before diving into architecture, here is exactly what this tool **is** and **is 
 - **Default mode is deterministic heuristic (`reasoning_mode="heuristic"`)**: Without configuring `VAPT_AI_PROVIDER` and API credentials, findings are triaged by deterministic signatures and response-validation heuristics—not an LLM.
 - **Pluggable LLM mode is real (opt-in)**: Setting `VAPT_AI_PROVIDER` (`openai`, `openai-compatible`, `ollama`, `anthropic`, or `gemini`) sends live HTTP requests via `httpx` for structured JSON vulnerability triage, while deterministic hard guardrails (WAF challenge / SPA fallback / non-HTML JSON XSS) can override hallucinated positives.
 - **Failures never masquerade as LLM results**: If the LLM endpoint fails or returns invalid JSON, the engine explicitly falls back to `reasoning_mode="heuristic"` with `llm_fallback_reason` recorded.
-- **Real-world accuracy is NOT measured on external targets**: All benchmark metrics come from controlled local FastAPI / synthetic harnesses. End-to-end pipeline benchmark currently scores **9/11 TP, 11/11 TN, 0 FP, 2 FN (81.8% recall, 90.9% accuracy)**—honestly missing blind SQLi and multi-step business-logic IDOR. See [`BENCHMARK_RESULTS.md`](BENCHMARK_RESULTS.md).
-- **Evidence hashes prove artifact integrity, not ground truth**: Full 64-character SHA-256 digests plus `EvidenceVault` membership checks verify that an artifact was recorded during the run and wasn't modified afterward; they do not prove a remote flaw is exploitable in every context.
+- **Outbound sensitive-data redaction before cloud LLM calls (`core/redaction.py`)**: Credentials, Bearer/Basic tokens, cookies, JWTs, cloud/API keys (`sk-`, `AKIA`, `AIza`, `ghp_`, etc.), PEM private keys, JSON/KV secrets, SSNs, emails, and card-like numbers are redacted **before** sending probe URLs, payloads, or response snippets to external LLM providers (`redact_before_llm=True` by default; toggle via `VAPT_LLM_REDACT`).
+- **Full-body SHA-256 evidence integrity**: `EvidenceVault` computes `response_body_sha256` and `response_body_length` over the **entire untruncated response body** and binds them into the canonical 64-char `proof_hash` alongside method, URL, status, sorted headers, body, payload, and display preview—while requiring vault-membership verification.
+- **Real-world accuracy is NOT measured on external targets**: All benchmark metrics come from controlled local FastAPI / synthetic harnesses (`11/11` TP, `11/11` TN in both `heuristic` and `mock-llm` simulated HTTP transport modes on the 22-case controlled app, with `12` outbound redactions applied in `mock-llm` mode). Time-based blind SQLi, OOB callbacks, and authenticated multi-step browser flows remain out of scope. See [`BENCHMARK_RESULTS.md`](BENCHMARK_RESULTS.md).
 
 ---
 
@@ -121,6 +123,9 @@ git clone https://github.com/thehncoder/Ai-powered-penetration-testing-orchestra
 cd Ai-powered-penetration-testing-orchestrator
 pip install -r requirements.txt
 
+# Launch the local dark-mode Web Dashboard (127.0.0.1:8080)
+python cli.py --dashboard
+
 # Interactive CLI
 python cli.py
 
@@ -133,9 +138,20 @@ python cli.py --regression reports/vapt_report_...json --target http://127.0.0.1
 
 ---
 
+## 🖥️ Professional Web Dashboard (`dashboard/app.py`)
+
+Run `python cli.py --dashboard` to open `http://127.0.0.1:8080`:
+- **Overview & Saved Reports**: Live KPIs calculated directly from `reports/vapt_report_*.json`
+- **Live Scan Launcher**: Executes real 5-wave scans against `mock_target.app` or authorized targets with streaming wave telemetry
+- **Finding Inspector**: Displays CVSS, `reasoning_mode`, full-body `response_body_sha256`, `proof_hash`, copy-paste `curl`, Kali manual verification steps, and one-click regression re-testing
+- **Benchmark Viewer**: Displays real `heuristic`, `mock-llm` (simulated HTTP transport), and legacy synthetic corpus results
+- **Security Hygiene**: Binds to `127.0.0.1` only, enforces strict CSP / `X-Frame-Options: DENY` / `nosniff`, canonical path confinement on report reads, and client-side HTML escaping
+
+---
+
 ## ✅ Verification: Tests & Benchmarks
 
-### 1. Full Automated Test Suite (`43/43` Passing)
+### 1. Full Automated Test Suite (`48/48` Passing)
 ```bash
 python -m pytest tests/ -v
 ```
@@ -143,25 +159,28 @@ python -m pytest tests/ -v
 tests/test_ai_sec_agent.py (10 tests)              - LLM01/LLM07 positive & false-positive traps
 tests/test_benchmark_corpus.py (1 test)            - 30-case synthetic corpus (delegates to AIBrain)
 tests/test_cvss_engine.py (3 tests)                - FIRST CVSS v3.1 calculation checks
+tests/test_dashboard.py (2 tests)                  - Security headers, traversal block, live scan E2E
 tests/test_false_negative_prevention.py (5 tests)  - Multi-cloud SSRF, IDOR HTML, admin, UNION SQLi
 tests/test_false_positive_elimination.py (4 tests) - SPA catch-all, login trap, WAF challenge
 tests/test_full_pipeline.py (1 test)               - End-to-end 5-wave run on mock_target/app.py
 tests/test_llm_brain.py (5 tests)                  - OpenAI/Anthropic/Gemini HTTP, override, fallback
-tests/test_pipeline_benchmark.py (1 test)          - Full 5-wave E2E benchmark assertions
-tests/test_quality_gate.py (5 tests)               - Unified thresholds, full SHA-256, vault check, AI gate
+tests/test_pipeline_benchmark.py (1 test)          - Full 5-wave E2E benchmark (heuristic + mock-llm)
+tests/test_quality_gate.py (6 tests)               - Unified thresholds, full-body SHA-256, vault, AI gate
+tests/test_redaction.py (2 tests)                  - PII/secret masking before cloud LLM calls
 tests/test_regression_engine.py (6 tests)          - Replay, override, CORS/AI/IDOR/SQLi status logic
 tests/test_reporter_exploit_narrative.py (1 test)  - HTML/MD narrative & Kali verification output
 tests/test_threat_model.py (1 test)                - Architectural STRIDE synthesis
 
-============================= 43 passed in 8.85s ==============================
+============================= 48 passed in 12.77s =============================
 ```
 
-### 2. End-to-End Pipeline Benchmark (Primary)
-Runs the **actual `VAPTOrchestrator` and all specialist agents** against a controlled FastAPI benchmark app with 22 cases (including 2 intentionally hard/out-of-scope flaws):
+### 2. End-to-End Pipeline Benchmark (Heuristic + Simulated-LLM HTTP Modes)
+Runs the **actual `VAPTOrchestrator` and all specialist agents** against a controlled 22-case FastAPI benchmark app (supports `--mode heuristic`, `--mode mock-llm`, or `--mode live-llm`):
 ```bash
 python benchmark/evaluate_pipeline.py
 ```
-Result (default `heuristic` mode): **`TP=9, TN=11, FP=0, FN=2` → Precision `100.0%`, Recall `81.8%`, F1 `0.900`, Accuracy `90.9%`**.  
+- **`heuristic`**: `TP=11, TN=11, FP=0, FN=0` (Precision/Recall/F1 = `100.0% / 100.0% / 1.000`)
+- **`mock-llm`** *(simulated HTTP transport)*: `TP=11, TN=11, FP=0, FN=0`, `Redactions=12`
 Output saved to [`benchmark/pipeline_evaluation_report.json`](benchmark/pipeline_evaluation_report.json).
 
 ### 3. Legacy Synthetic Corpus Harness

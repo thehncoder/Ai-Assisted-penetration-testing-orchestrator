@@ -185,7 +185,7 @@ app.add_middleware(CORSMiddleware, allow_origins=origins, allow_credentials=True
                                     url=f"{ep.url}?{urlencode(probe_params)}",
                                     status_code=res.status_code,
                                     payload=payload,
-                                    response_body=res.text[:1000]
+                                    response_body=res.text
                                 )
                                 cvss = CVSSEngine.create_metrics(av="N", ac="L", pr="N", ui="N", s="U", c="H", i="N", a="N")
                                 finding = VulnerabilityFinding(

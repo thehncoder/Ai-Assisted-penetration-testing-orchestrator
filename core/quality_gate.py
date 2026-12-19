@@ -159,7 +159,13 @@ class QualityGateEngine:
                 ]
                 has_db_error = any(sig in body_sample for sig in db_error_sigs)
                 has_strict_canary = "vapt_sqli_probe_extract" in body_sample and "union select" not in body_sample
-                if not has_db_error and not has_strict_canary:
+                has_blind_boolean_diff = (
+                    '"blind_boolean_diff": true' in body_sample
+                    and '"baseline_matches_false": true' in body_sample
+                    and '"true_matches_true2": true' in body_sample
+                    and '"true_differs_from_false": true' in body_sample
+                )
+                if not has_db_error and not has_strict_canary and not has_blind_boolean_diff:
                     rejection_reasons["unverified_sqli_no_db_error"] = rejection_reasons.get("unverified_sqli_no_db_error", 0) + 1
                     continue
 

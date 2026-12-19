@@ -5,6 +5,7 @@ Captures cryptographic evidence for every verified vulnerability using concurren
 """
 
 import asyncio
+import json
 from typing import List, Dict, Any, Optional
 from urllib.parse import urlencode
 import httpx
@@ -54,7 +55,7 @@ class WebVulnAgent(BaseAgent):
                         url=encoded_url,
                         status_code=res.status_code,
                         payload=payload,
-                        response_body=res.text[:1000],
+                        response_body=res.text,
                         headers=None if ep.method == "GET" else {"Content-Type": "application/x-www-form-urlencoded"},
                         request_body=None if ep.method == "GET" else urlencode(probe_params),
                     )
@@ -141,7 +142,7 @@ result = await session.execute(stmt)""",
                         url=encoded_url,
                         status_code=res.status_code,
                         payload=payload,
-                        response_body=res.text[:1000],
+                        response_body=res.text,
                         headers=None if ep.method == "GET" else {"Content-Type": "application/x-www-form-urlencoded"},
                         request_body=None if ep.method == "GET" else urlencode(probe_params),
                     )
@@ -188,6 +189,128 @@ safe_input = html.escape(user_input)""",
                     )
             return None
 
+    async def _test_blind_boolean_sqli(self, client: httpx.AsyncClient, ep: ServiceEndpoint, param: str) -> Optional[VulnerabilityFinding]:
+        """
+        Real 4-request stability-checked boolean-differential blind SQLi probe:
+          - Baseline (non-existent benign token) must match FALSE predicate response.
+          - Two distinct TRUE predicates must match each other.
+          - TRUE response must differ from FALSE response.
+          - Pure reflection/echo of the payload string is rejected.
+        """
+        async with self.semaphore:
+            base_val = "vapt_benign_probe_9917"
+            true1_val = "1' AND '1'='1"
+            true2_val = "1' AND '2'='2"
+            false_val = "1' AND '1'='2"
+
+            async def _fetch(val: str) -> Optional[httpx.Response]:
+                p_dict = {param: val}
+                return await self._send_request(
+                    client,
+                    ep.method,
+                    ep.url,
+                    params=p_dict if ep.method == "GET" else None,
+                    data=p_dict if ep.method == "POST" else None,
+                    timeout=3.0,
+                )
+
+            b_res, t1_res, t2_res, f_res = await asyncio.gather(
+                _fetch(base_val), _fetch(true1_val), _fetch(true2_val), _fetch(false_val)
+            )
+            if not all(r is not None and r.status_code == 200 for r in (b_res, t1_res, t2_res, f_res)):
+                return None
+
+            if self.name not in ep.tested_by_agents:
+                ep.tested_by_agents.append(self.name)
+
+            # Reject WAF challenges or SPA catch-all shells
+            combined_lower = (b_res.text + t1_res.text + f_res.text).lower()
+            if any(k in combined_lower for k in [
+                "just a moment...", "challenges.cloudflare.com", "cf-chl-widget",
+                "create-react-app", '<div id="root"', '<div id="app"',
+            ]):
+                return None
+
+            # Reject echo/search APIs that simply reflect input back
+            if (
+                base_val in b_res.text
+                or true1_val in t1_res.text
+                or "and '1'='1" in t1_res.text.lower()
+                or "and '1'='2" in f_res.text.lower()
+            ):
+                return None
+
+            b_txt = b_res.text.strip()
+            t1_txt = t1_res.text.strip()
+            t2_txt = t2_res.text.strip()
+            f_txt = f_res.text.strip()
+
+            baseline_matches_false = (b_txt == f_txt)
+            true_matches_true2 = (t1_txt == t2_txt)
+            true_differs_from_false = (t1_txt != f_txt)
+
+            if not (baseline_matches_false and true_matches_true2 and true_differs_from_false):
+                return None
+
+            diff_proof = json.dumps({
+                "blind_boolean_diff": True,
+                "parameter": param,
+                "baseline_value": base_val,
+                "true_payload_1": true1_val,
+                "true_payload_2": true2_val,
+                "false_payload": false_val,
+                "baseline_matches_false": True,
+                "true_matches_true2": True,
+                "true_differs_from_false": True,
+                "baseline_sample": b_txt[:200],
+                "true_sample": t1_txt[:200],
+                "false_sample": f_txt[:200],
+            })
+            encoded_url = f"{ep.url}?{urlencode({param: true1_val})}" if ep.method == "GET" else ep.url
+            evidence = self.record_finding_evidence(
+                method=ep.method,
+                url=encoded_url,
+                status_code=t1_res.status_code,
+                payload=f"TRUE: {true1_val} | FALSE: {false_val}",
+                response_body=diff_proof,
+                headers=None if ep.method == "GET" else {"Content-Type": "application/x-www-form-urlencoded"},
+                request_body=None if ep.method == "GET" else urlencode({param: true1_val}),
+            )
+            cvss = CVSSEngine.get_template_metrics("sqli")
+            return VulnerabilityFinding(
+                finding_id=f"VULN-BSQLI-{abs(hash(ep.url + param)) % 1000:03d}",
+                title=f"Boolean-Based Blind SQL Injection in parameter '{param}'",
+                severity=cvss.severity,
+                category="INJECTION",
+                owasp_top10="A03:2021-Injection",
+                cwe_id="CWE-89",
+                affected_url=ep.url,
+                http_method=ep.method,
+                affected_parameter=param,
+                cvss=cvss,
+                confidence=ConfidenceLevel.FIRM,
+                description="Boolean-differential SQL injection confirmed across 4 stability probes: two distinct TRUE predicates returned identical responses differing from both FALSE and benign baseline responses.",
+                plain_english_summary="Even though the site hides database errors, it silently behaves differently when a true vs. false SQL condition is injected, letting an attacker extract database contents one bit at a time.",
+                where_is_the_flaw=f"Endpoint '{ep.method} {ep.url}' at parameter '{param}'. User input alters SQL boolean evaluation.",
+                how_attacker_exploits="1. Attacker sends TRUE (`1' AND '1'='1`) and FALSE (`1' AND '1'='2`) SQL predicates.\n2. Observes deterministic response differences.\n3. Uses binary search predicates (e.g., `SUBSTRING(password,1,1)='a'`) to extract data character-by-character.",
+                real_world_impact="Data Exfiltration: Complete extraction of database contents despite suppressed error messages.",
+                reproduction_steps=[
+                    f"Send baseline request with {param}={base_val}",
+                    f"Send TRUE request with {param}={true1_val} and confirm match with {param}={true2_val}",
+                    f"Send FALSE request with {param}={false_val} and confirm match with baseline while differing from TRUE",
+                ],
+                kali_manual_verification=f"""# Compare TRUE vs FALSE boolean SQLi responses in Kali Linux:
+curl -s '{ep.url}?{param}=1%27%20AND%20%271%27=%271' > /tmp/bsqli_true.txt
+curl -s '{ep.url}?{param}=1%27%20AND%20%271%27=%272' > /tmp/bsqli_false.txt
+diff -u /tmp/bsqli_true.txt /tmp/bsqli_false.txt""",
+                evidence=evidence,
+                remediation_advice="Use parameterized queries / prepared statements for all database access.",
+                remediation_code_sample="stmt = select(Item).where(Item.name == user_input)",
+                discovered_by_agent=self.name,
+                reasoning_mode="heuristic",
+                verified_by_gate=False,
+            )
+
     async def execute(self, endpoints: List[ServiceEndpoint]) -> List[VulnerabilityFinding]:
         findings: List[VulnerabilityFinding] = []
         tasks = []
@@ -203,6 +326,7 @@ safe_input = html.escape(user_input)""",
                 for p in params_to_test[:3]:
                     for payload in sqli_payloads:
                         tasks.append(self._test_sqli_probe(client, ep, p, payload))
+                    tasks.append(self._test_blind_boolean_sqli(client, ep, p))
 
                 xss_payloads = ["<script>alert('VAPT_XSS_PROBE')</script>", "\"><img src=x onerror=alert(1)>"]
                 for p in params_to_test[:3]:
@@ -235,7 +359,7 @@ safe_input = html.escape(user_input)""",
                                 url=f"{ep.url}?{urlencode(probe_params)}",
                                 status_code=res.status_code,
                                 payload=ssrf_payload,
-                                response_body=res.text[:1000]
+                                response_body=res.text
                             )
                             cvss = CVSSEngine.get_template_metrics("ssrf")
                             findings.append(VulnerabilityFinding(
