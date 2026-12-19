@@ -29,7 +29,7 @@ Traditional vulnerability scanners (e.g., legacy DAST tools) suffer from two chr
 Developed by **Harshit Nigam**, this orchestrator coordinates a five-wave autonomous pipeline governed by a **Differential Oracle Engine** and an immutable cryptographic **Evidence Vault**:
 - **Tamper-Evident Evidence**: Every vulnerability finding is cryptographically bound to a SHA-256 integrity hash of the raw HTTP request/response wire artifact and an executable `curl` reproduction command, ensuring forensic auditability.
 - **Dual-Vector Filtering**: Dynamic Soft-404 canary calibration separates SPA catch-all responses from genuine endpoints, while multi-cloud IMDS signatures (AWS, GCP, Azure, DigitalOcean) and internal daemon fingerprints expand detection coverage across diverse deployment environments.
-- **Battle-Tested Provenance**: The core orchestration paradigm placed **9th with a perfect 37/37 clear** in Hack The Box's MCP TryOut competition.
+
 
 ---
 
