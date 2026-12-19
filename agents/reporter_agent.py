@@ -135,7 +135,7 @@ class ReporterAgent:
     def _export_markdown(self, report: AssessmentReport, file_prefix: str):
         path = self.output_dir / f"{file_prefix}.md"
         lines = [
-            f"# 🛡️ AI Penetration Testing Assessment Report",
+            f"# 🛡️ AI-Assisted Penetration Testing Assessment Report",
             f"**Report ID**: `{report.report_id}`  ",
             f"**Target**: `{report.target.target_url}`  ",
             f"**Generated**: `{report.generated_at.strftime('%Y-%m-%d %H:%M:%S UTC')}`  ",

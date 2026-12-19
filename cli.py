@@ -205,7 +205,7 @@ async def run_regression(report_path: str, target_override: Optional[str] = None
 
 def print_help_manual():
     print("\n" + colored("=" * 72, "cyan"), flush=True)
-    print(colored("  📖 AI-POWERED VAPT ORCHESTRATOR - USER GUIDE & MANUAL", "white", attrs=["bold"]), flush=True)
+    print(colored("  📖 AI-ASSISTED VAPT ORCHESTRATOR - USER GUIDE & MANUAL", "white", attrs=["bold"]), flush=True)
     print(colored("=" * 72, "cyan") + "\n", flush=True)
     print(colored("1. SAFE MODE VS DEEP / INTENSIVE MODE:", "yellow", attrs=["bold"]), flush=True)
     print("   • Safe Mode (Recommended - Press 1): Non-destructive probes only. Safe for", flush=True)
