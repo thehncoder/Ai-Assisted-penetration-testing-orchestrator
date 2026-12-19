@@ -6,8 +6,9 @@ Captures cryptographic evidence for every verified vulnerability using concurren
 
 import asyncio
 import json
+import random
 from typing import List, Dict, Any, Optional
-from urllib.parse import urlencode
+from urllib.parse import urlencode, urlparse
 import httpx
 from agents.base_agent import BaseAgent
 from core.schemas import ServiceEndpoint, VulnerabilityFinding, ConfidenceLevel, TargetScope
@@ -32,10 +33,12 @@ class WebVulnAgent(BaseAgent):
     async def _test_sqli_probe(self, client: httpx.AsyncClient, ep: ServiceEndpoint, param: str, payload: str) -> Optional[VulnerabilityFinding]:
         async with self.semaphore:
             probe_params = {param: payload}
+            use_json = ep.method in ("POST", "PUT", "PATCH") and (ep.content_type or "").lower().startswith("application/json")
             res = await self._send_request(
                 client, ep.method, ep.url,
                 params=probe_params if ep.method == "GET" else None,
-                data=probe_params if ep.method == "POST" else None,
+                data=None if (ep.method == "GET" or use_json) else probe_params,
+                json_body=probe_params if use_json else None,
                 timeout=3.0
             )
             if res is not None:
@@ -50,14 +53,24 @@ class WebVulnAgent(BaseAgent):
                 )
                 if analysis["is_vulnerable"]:
                     encoded_url = f"{ep.url}?{urlencode(probe_params)}" if ep.method == "GET" else ep.url
+                    req_headers = (
+                        {"Content-Type": "application/json"}
+                        if use_json
+                        else (None if ep.method == "GET" else {"Content-Type": "application/x-www-form-urlencoded"})
+                    )
+                    req_body = (
+                        json.dumps(probe_params)
+                        if use_json
+                        else (None if ep.method == "GET" else urlencode(probe_params))
+                    )
                     evidence = self.record_finding_evidence(
                         method=ep.method,
                         url=encoded_url,
                         status_code=res.status_code,
                         payload=payload,
                         response_body=res.text,
-                        headers=None if ep.method == "GET" else {"Content-Type": "application/x-www-form-urlencoded"},
-                        request_body=None if ep.method == "GET" else urlencode(probe_params),
+                        headers=req_headers,
+                        request_body=req_body,
                     )
                     cvss = CVSSEngine.get_template_metrics("sqli")
                     return VulnerabilityFinding(
@@ -311,27 +324,300 @@ diff -u /tmp/bsqli_true.txt /tmp/bsqli_false.txt""",
                 verified_by_gate=False,
             )
 
+    async def _test_ssti_probe(self, client: httpx.AsyncClient, ep: ServiceEndpoint, param: str) -> Optional[VulnerabilityFinding]:
+        """Server-Side Template Injection (CWE-94/CWE-1336) via random per-probe arithmetic."""
+        async with self.semaphore:
+            a = random.randint(1300, 4900)
+            b = random.randint(1300, 4900)
+            expected = str(a * b)
+            expr = f"{a}*{b}"
+            templates = [
+                ("Jinja2/Twig", f"{{{{{expr}}}}}"),
+                ("EL/Freemarker", f"${{{expr}}}"),
+                ("ERB", f"<%= {expr} %>"),
+            ]
+            for engine_name, payload in templates:
+                probe_params = {param: payload}
+                res = await self._send_request(
+                    client,
+                    ep.method,
+                    ep.url,
+                    params=probe_params if ep.method == "GET" else None,
+                    data=probe_params if ep.method == "POST" else None,
+                    timeout=3.0,
+                )
+                if res is None or res.status_code != 200:
+                    continue
+                if self.name not in ep.tested_by_agents:
+                    ep.tested_by_agents.append(self.name)
+                lower = res.text.lower()
+                if any(w in lower for w in ["just a moment...", "challenges.cloudflare.com", "cf-chl-widget"]):
+                    continue
+                # Must contain evaluated product WITHOUT echoing raw expression
+                if expected in res.text and expr not in res.text and payload not in res.text:
+                    encoded_url = f"{ep.url}?{urlencode(probe_params)}" if ep.method == "GET" else ep.url
+                    evidence = self.record_finding_evidence(
+                        method=ep.method,
+                        url=encoded_url,
+                        status_code=res.status_code,
+                        payload=payload,
+                        response_body=res.text,
+                        headers=None if ep.method == "GET" else {"Content-Type": "application/x-www-form-urlencoded"},
+                        request_body=None if ep.method == "GET" else urlencode(probe_params),
+                    )
+                    cvss = CVSSEngine.get_template_metrics("rce")
+                    return VulnerabilityFinding(
+                        finding_id=f"VULN-SSTI-{abs(hash(ep.url + param)) % 1000:03d}",
+                        title=f"Server-Side Template Injection ({engine_name}) in '{param}'",
+                        severity=cvss.severity,
+                        category="SSTI",
+                        owasp_top10="A03:2021-Injection",
+                        cwe_id="CWE-94",
+                        affected_url=ep.url,
+                        http_method=ep.method,
+                        affected_parameter=param,
+                        cvss=cvss,
+                        confidence=ConfidenceLevel.CERTAIN,
+                        description=f"Template expression '{payload}' evaluated server-side to '{expected}' without literal echo.",
+                        plain_english_summary="The server feeds user input directly into a template engine as executable code instead of plain text, allowing attackers to run arbitrary code on the server.",
+                        where_is_the_flaw=f"Endpoint '{ep.method} {ep.url}' parameter '{param}'.",
+                        how_attacker_exploits=f"1. Submit template probe `{payload}`.\n2. Confirm server evaluates expression to `{expected}`.\n3. Escalate to environment/file read or OS command execution.",
+                        real_world_impact="Remote Code Execution (RCE) and full server compromise.",
+                        reproduction_steps=[f"Send {ep.method} {encoded_url}", f"Verify '{expected}' appears without literal '{expr}'"],
+                        kali_manual_verification=f"curl -s -i -X {ep.method} '{encoded_url}'",
+                        evidence=evidence,
+                        remediation_advice="Never pass untrusted input as a template string; render static templates with context variables and enable sandboxing.",
+                        remediation_code_sample="return render_template('greeting.html', name=user_input)",
+                        discovered_by_agent=self.name,
+                        reasoning_mode="heuristic",
+                        verified_by_gate=False,
+                    )
+            return None
+
+    async def _test_command_injection_probe(self, client: httpx.AsyncClient, ep: ServiceEndpoint, param: str) -> Optional[VulnerabilityFinding]:
+        """OS Command Injection (CWE-78) via dynamic per-probe arithmetic evaluation."""
+        async with self.semaphore:
+            a = random.randint(21000, 49000)
+            b = random.randint(1100, 9900)
+            expected = str(a + b)
+            expr = f"{a}+{b}"
+            payloads = [
+                f"127.0.0.1;echo $(({expr}))",
+                f"127.0.0.1|echo $(({expr}))",
+                f"$(echo $(({expr})))",
+            ]
+            for payload in payloads:
+                probe_params = {param: payload}
+                res = await self._send_request(
+                    client,
+                    ep.method,
+                    ep.url,
+                    params=probe_params if ep.method == "GET" else None,
+                    data=probe_params if ep.method == "POST" else None,
+                    timeout=3.0,
+                )
+                if res is None or res.status_code != 200:
+                    continue
+                if self.name not in ep.tested_by_agents:
+                    ep.tested_by_agents.append(self.name)
+                lower = res.text.lower()
+                if any(w in lower for w in ["just a moment...", "challenges.cloudflare.com", "cf-chl-widget"]):
+                    continue
+                if expected in res.text and expr not in res.text and "$((" not in res.text:
+                    encoded_url = f"{ep.url}?{urlencode(probe_params)}" if ep.method == "GET" else ep.url
+                    evidence = self.record_finding_evidence(
+                        method=ep.method,
+                        url=encoded_url,
+                        status_code=res.status_code,
+                        payload=payload,
+                        response_body=res.text,
+                        headers=None if ep.method == "GET" else {"Content-Type": "application/x-www-form-urlencoded"},
+                        request_body=None if ep.method == "GET" else urlencode(probe_params),
+                    )
+                    cvss = CVSSEngine.get_template_metrics("rce")
+                    return VulnerabilityFinding(
+                        finding_id=f"VULN-CMDI-{abs(hash(ep.url + param)) % 1000:03d}",
+                        title=f"OS Command Injection in parameter '{param}'",
+                        severity=cvss.severity,
+                        category="COMMAND_INJECTION",
+                        owasp_top10="A03:2021-Injection",
+                        cwe_id="CWE-78",
+                        affected_url=ep.url,
+                        http_method=ep.method,
+                        affected_parameter=param,
+                        cvss=cvss,
+                        confidence=ConfidenceLevel.CERTAIN,
+                        description=f"Shell arithmetic probe '{payload}' evaluated on the host to '{expected}' without literal echo.",
+                        plain_english_summary="The server passes user input directly into an operating system shell command, letting attackers run arbitrary OS commands.",
+                        where_is_the_flaw=f"Endpoint '{ep.method} {ep.url}' parameter '{param}'.",
+                        how_attacker_exploits=f"1. Inject shell metacharacter payload `{payload}`.\n2. Confirm evaluated result `{expected}` returns in output.",
+                        real_world_impact="Remote Code Execution (RCE), full host takeover, and internal network pivoting.",
+                        reproduction_steps=[f"Send {ep.method} {encoded_url}", f"Verify '{expected}' appears without raw expression '{expr}'"],
+                        kali_manual_verification=f"curl -s -i -X {ep.method} '{encoded_url}'",
+                        evidence=evidence,
+                        remediation_advice="Avoid shell=True / os.system; invoke executables with argument lists and strict allowlists.",
+                        remediation_code_sample="subprocess.run(['ping', '-c', '1', validated_ip], shell=False, check=True)",
+                        discovered_by_agent=self.name,
+                        reasoning_mode="heuristic",
+                        verified_by_gate=False,
+                    )
+            return None
+
+    async def _test_open_redirect(self, client: httpx.AsyncClient, ep: ServiceEndpoint, param: str) -> Optional[VulnerabilityFinding]:
+        """Open Redirect (CWE-601) verifying Location header host matches attacker test domain."""
+        async with self.semaphore:
+            redirect_host = "evil-redirect-check.example"
+            payload = f"https://{redirect_host}/landing"
+            probe_params = {param: payload}
+            res = await self._send_request(
+                client,
+                "GET",
+                ep.url,
+                params=probe_params,
+                timeout=3.0,
+                follow_redirects=False,
+            )
+            if res is None:
+                return None
+            if self.name not in ep.tested_by_agents:
+                ep.tested_by_agents.append(self.name)
+            if res.status_code not in (301, 302, 303, 307, 308):
+                return None
+            location = res.headers.get("location", "")
+            loc_host = (urlparse(location).hostname or "").lower()
+            if loc_host != redirect_host:
+                return None
+            encoded_url = f"{ep.url}?{urlencode(probe_params)}"
+            evidence = self.record_finding_evidence(
+                method="GET",
+                url=encoded_url,
+                status_code=res.status_code,
+                payload=payload,
+                response_body=f"HTTP {res.status_code}\nLocation: {location}",
+                response_headers={"location": location},
+            )
+            cvss = CVSSEngine.create_metrics(av="N", ac="L", pr="N", ui="R", s="C", c="L", i="L", a="N")
+            return VulnerabilityFinding(
+                finding_id=f"VULN-REDIR-{abs(hash(ep.url + param)) % 1000:03d}",
+                title=f"Open Redirect in parameter '{param}'",
+                severity=cvss.severity,
+                category="OPEN_REDIRECT",
+                owasp_top10="A01:2021-Broken Access Control",
+                cwe_id="CWE-601",
+                affected_url=ep.url,
+                http_method="GET",
+                affected_parameter=param,
+                cvss=cvss,
+                confidence=ConfidenceLevel.CERTAIN,
+                description=f"Server redirected client directly to arbitrary external host via Location: {location}.",
+                plain_english_summary="A trusted link on this site can be tweaked to silently bounce users to a fake phishing website.",
+                where_is_the_flaw=f"Endpoint 'GET {ep.url}' parameter '{param}'.",
+                how_attacker_exploits=f"1. Send victim to `{encoded_url}`.\n2. Server responds with HTTP {res.status_code} to `{location}`.",
+                real_world_impact="Phishing, credential harvesting, and OAuth redirect_uri token theft.",
+                reproduction_steps=[f"Request {encoded_url} without following redirects", f"Verify Location header host is '{redirect_host}'"],
+                kali_manual_verification=f"curl -s -I '{encoded_url}' | grep -i '^location:'",
+                evidence=evidence,
+                remediation_advice="Restrict redirects to relative paths or an explicit allowlist of trusted hosts.",
+                remediation_code_sample="if urlparse(next_url).netloc not in ALLOWED_HOSTS: return redirect('/')",
+                discovered_by_agent=self.name,
+                reasoning_mode="heuristic",
+                verified_by_gate=False,
+            )
+
+    async def _test_graphql_introspection(self, client: httpx.AsyncClient, ep: ServiceEndpoint) -> Optional[VulnerabilityFinding]:
+        """Checks whether GraphQL introspection is exposed publicly."""
+        query = {"query": "{__schema{types{name}}}"}
+        res = await self._send_request(client, "POST", ep.url, json_body=query, timeout=3.0)
+        if res is None or res.status_code != 200:
+            return None
+        if self.name not in ep.tested_by_agents:
+            ep.tested_by_agents.append(self.name)
+        lower = res.text.lower()
+        if '"__schema"' in lower and '"types"' in lower and "not allowed" not in lower:
+            body_json = json.dumps(query)
+            evidence = self.record_finding_evidence(
+                method="POST",
+                url=ep.url,
+                status_code=res.status_code,
+                payload=body_json,
+                response_body=res.text,
+                headers={"Content-Type": "application/json"},
+                request_body=body_json,
+            )
+            cvss = CVSSEngine.create_metrics(av="N", ac="L", pr="N", ui="N", s="U", c="L", i="N", a="N")
+            return VulnerabilityFinding(
+                finding_id=f"VULN-GQL-{abs(hash(ep.url)) % 1000:03d}",
+                title=f"GraphQL Introspection Enabled on {ep.url}",
+                severity=cvss.severity,
+                category="GRAPHQL",
+                owasp_top10="A05:2021-Security Misconfiguration",
+                cwe_id="CWE-200",
+                affected_url=ep.url,
+                http_method="POST",
+                affected_parameter="query",
+                cvss=cvss,
+                confidence=ConfidenceLevel.CERTAIN,
+                description="GraphQL __schema introspection is enabled, exposing the full API schema including mutations and internal types.",
+                plain_english_summary="The API hands attackers a complete blueprint of every internal query and mutation it supports.",
+                where_is_the_flaw=f"GraphQL endpoint 'POST {ep.url}'.",
+                how_attacker_exploits="1. POST `{__schema{types{name}}}`.\n2. Enumerate undocumented mutations and sensitive object fields.",
+                real_world_impact="Expanded attack surface and easier discovery of IDOR / privilege-escalation mutations.",
+                reproduction_steps=[f"POST introspection query to {ep.url}", "Confirm '__schema.types' returned in JSON"],
+                kali_manual_verification=f"curl -s -X POST '{ep.url}' -H 'Content-Type: application/json' -d '{body_json}'",
+                evidence=evidence,
+                remediation_advice="Disable introspection in production GraphQL environments and enforce query depth/cost limits.",
+                remediation_code_sample="schema = strawberry.Schema(query=Query, extensions=[DisableIntrospection])",
+                discovered_by_agent=self.name,
+                reasoning_mode="heuristic",
+                verified_by_gate=False,
+            )
+        return None
+
     async def execute(self, endpoints: List[ServiceEndpoint]) -> List[VulnerabilityFinding]:
         findings: List[VulnerabilityFinding] = []
         tasks = []
+
+        redirect_param_names = {
+            "redirect", "redirect_url", "redirect_uri", "next", "url", "return",
+            "return_to", "returnurl", "dest", "destination", "goto", "continue", "target", "callback",
+        }
 
         async with self.get_client(timeout=4.0) as client:
             for ep in endpoints:
                 if ep.surface_category == "STATIC":
                     continue
 
+                if "graphql" in ep.url.lower():
+                    tasks.append(self._test_graphql_introspection(client, ep))
+
                 sqli_payloads = ["' OR '1'='1", "admin' --", "1' UNION SELECT 1, 'vapt_sqli_probe_extract', 3 --"]
                 params_to_test = ep.parameters if ep.parameters else ["id", "q", "query", "user", "name"]
 
-                for p in params_to_test[:3]:
+                for p in params_to_test[:10]:
                     for payload in sqli_payloads:
                         tasks.append(self._test_sqli_probe(client, ep, p, payload))
                     tasks.append(self._test_blind_boolean_sqli(client, ep, p))
 
                 xss_payloads = ["<script>alert('VAPT_XSS_PROBE')</script>", "\"><img src=x onerror=alert(1)>"]
-                for p in params_to_test[:3]:
+                for p in params_to_test[:10]:
                     for payload in xss_payloads:
                         tasks.append(self._test_xss_probe(client, ep, p, payload))
+
+                # High-signal SSTI & OS Command Injection checks on dynamic/explicit parameters
+                for p in params_to_test[:6]:
+                    pl = p.lower()
+                    if ep.parameters or any(k in ep.url.lower() for k in ["render", "template", "preview", "echo", "greet"]):
+                        if pl in {"name", "template", "tpl", "msg", "message", "text", "content", "q", "render"}:
+                            tasks.append(self._test_ssti_probe(client, ep, p))
+                    if ep.parameters or any(k in ep.url.lower() for k in ["ping", "exec", "cmd", "host", "lookup", "dig", "nslookup", "run"]):
+                        if pl in {"host", "ip", "cmd", "command", "domain", "target", "q"}:
+                            tasks.append(self._test_command_injection_probe(client, ep, p))
+
+                # Open Redirect checks on redirect-named params or redirect-style routes
+                for p in params_to_test[:10]:
+                    if p.lower() in redirect_param_names or any(k in ep.url.lower() for k in ["redirect", "goto", "logout", "return"]):
+                        if p.lower() in redirect_param_names or "redirect" in ep.url.lower():
+                            tasks.append(self._test_open_redirect(client, ep, p))
 
                 # SSRF check
                 if any(k in ep.url.lower() for k in ["fetch", "proxy", "image", "load"]) or "url" in ep.parameters:

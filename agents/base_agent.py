@@ -65,7 +65,8 @@ class BaseAgent(ABC):
         headers: Optional[Dict[str, str]] = None,
         data: Optional[Any] = None,
         json_body: Optional[Any] = None,
-        timeout: float = 10.0
+        timeout: float = 10.0,
+        follow_redirects: bool = True,
     ) -> Optional[httpx.Response]:
         """Safely executes HTTP request with scope check, timeout, and error handling."""
         if not self.is_in_scope(url):
@@ -84,7 +85,7 @@ class BaseAgent(ABC):
                 data=data,
                 json=json_body,
                 timeout=timeout,
-                follow_redirects=True
+                follow_redirects=follow_redirects,
             )
             return resp
         except (httpx.RequestError, httpx.TimeoutException):
@@ -98,7 +99,8 @@ class BaseAgent(ABC):
         payload: str,
         response_body: str,
         headers: Optional[Dict[str, str]] = None,
-        request_body: Optional[str] = None
+        request_body: Optional[str] = None,
+        response_headers: Optional[Dict[str, str]] = None,
     ) -> EvidenceArtifact:
         """Helper to register genuine vulnerability proof into the immutable Evidence Vault."""
         return self.vault.record_evidence(
@@ -108,7 +110,8 @@ class BaseAgent(ABC):
             payload_applied=payload,
             response_body=response_body,
             request_headers=headers,
-            request_body=request_body
+            response_headers=response_headers,
+            request_body=request_body,
         )
 
     @abstractmethod

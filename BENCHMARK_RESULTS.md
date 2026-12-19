@@ -2,7 +2,7 @@
 
 **AI-Powered Penetration Testing Orchestrator**  
 **Author**: Harshit Nigam  
-**Last Verified Suite**: `48/48` pytest tests passing (verified locally & on GitHub Actions CI across `ubuntu-latest` and `windows-latest`)
+**Last Verified Suite**: `52/52` pytest tests passing (verified locally & on GitHub Actions CI across `ubuntu-latest` and `windows-latest`)
 
 > [!IMPORTANT]
 > **Real-World Accuracy Status**: **Not yet measured on external live production targets or third-party bug-bounty benchmarks.**  
@@ -45,6 +45,6 @@ Delegates SQLi, XSS, SSRF, and access-control cases directly to `AIBrain` plus c
 1. **No Live Cloud Model Quality Benchmark**: `mock-llm` validates transport, redaction, parsing, and guardrails; live OpenAI/Anthropic/Gemini/Ollama accuracy depends on the selected model and is not measured in CI.
 2. **No Time-Based Blind SQLi or OOB DNS/HTTP Callbacks**: Asynchronous blind vulnerabilities requiring sleep timing or external callback servers (e.g., Interactsh) remain out of scope.
 3. **No Authenticated Multi-Step Browser Workflows / Race Conditions**: Does not drive headless browsers, OAuth login flows, CSRF token chains, or concurrent state-machine race tests.
-4. **No OpenAPI Schema Parsing Yet**: `/openapi.json` is probed during fuzzing, not parsed for route/schema extraction.
+4. **OpenAPI Parsing Coverage Limits**: `/openapi.json`, `/api/v1/openapi.json`, and `/swagger.json` are parsed including OpenAPI 3 `requestBody` JSON properties (`$ref`), though deeply nested objects and complex auth-scheme tokens still require manual configuration.
 5. **TLS Verification Disabled by Default**: HTTP clients currently use `verify=False` for self-signed lab targets.
 6. **Evidence Vault Is In-Memory**: Full 64-char SHA-256 over the **entire untruncated response body** + canonical request metadata protects against runtime/display tampering; offline verification across archived JSON files would require a separately signed ledger.

@@ -8,7 +8,7 @@
 [![Pydantic v2](https://img.shields.io/badge/Pydantic-v2.0+-E92063.svg?style=for-the-badge&logo=pydantic&logoColor=white)](https://docs.pydantic.dev/)
 [![CVSS v3.1](https://img.shields.io/badge/CVSS-v3.1_FIRST_Spec-blue.svg?style=for-the-badge)](https://www.first.org/cvss/)
 [![CI](https://github.com/thehncoder/Ai-powered-penetration-testing-orchestrator/actions/workflows/ci.yml/badge.svg)](https://github.com/thehncoder/Ai-powered-penetration-testing-orchestrator/actions)
-[![Tests](https://img.shields.io/badge/Tests-48%2F48%20Passing-success.svg?style=for-the-badge&logo=pytest&logoColor=white)]()
+[![Tests](https://img.shields.io/badge/Tests-52%2F52%20Passing-success.svg?style=for-the-badge&logo=pytest&logoColor=white)]()
 [![Pipeline Benchmark](https://img.shields.io/badge/E2E%20Benchmark-Heuristic%20%2B%20MockLLM%20(22%20cases)-brightgreen.svg?style=for-the-badge)](BENCHMARK_RESULTS.md)
 [![Evidence Integrity](https://img.shields.io/badge/Evidence-Full%20Body%20SHA--256-blue.svg?style=for-the-badge)]()
 [![Web Dashboard](https://img.shields.io/badge/Dashboard-FastAPI%20Local%20Console-009688.svg?style=for-the-badge)]()
@@ -105,10 +105,10 @@ Every exported JSON/HTML/Markdown report includes `ai_runtime_summary` showing `
 | Component | Key Responsibility | Primary Standards / Checks |
 | :--- | :--- | :--- |
 | **`ReconAgent`** | Async TCP port checks, header/banner capture, WAF hints | RFC 793, OWASP Secure Headers |
-| **`SurfaceMapperAgent`** | HTML/DOM link & form discovery, common path probing, soft-404 SPA baseline calibration | W3C DOM *(OpenAPI parsing not yet implemented)* |
-| **`WebVulnAgent`** | Error/UNION SQLi, reflected HTML XSS (skips JSON), multi-cloud IMDS/daemon SSRF | CWE-89, CWE-79, CWE-918 |
+| **`SurfaceMapperAgent`** | Multi-hop BFS HTML/DOM crawl (`max_depth`), OpenAPI/Swagger parsing incl. OpenAPI 3 `requestBody` JSON properties (`$ref`), inline/linked JS API route mining, common path probing, soft-404 SPA calibration | OpenAPI 3.0, W3C DOM |
+| **`WebVulnAgent`** | Error/UNION/boolean-blind SQLi, reflected HTML XSS, JSON POST body support (up to 10 params), multi-cloud SSRF, SSTI (random arithmetic), OS Command Injection (random arithmetic), Open Redirect (`follow_redirects=False`), GraphQL introspection | CWE-89, CWE-79, CWE-918, CWE-94, CWE-78, CWE-601, CWE-200 |
 | **`AuthSecAgent`** | Horizontal IDOR checks, unauthenticated admin exposure, JWT `alg: none` probe | CWE-639, CWE-306, CWE-347 |
-| **`NetworkInfraAgent`** | CORS origin reflection, missing headers (CSP/XFO/XCTO), basic path traversal | CWE-942, CWE-16, CWE-22 |
+| **`NetworkInfraAgent`** | Arbitrary & `null`-origin CORS, security headers (CSP/XFO/XCTO/Referrer-Policy/HSTS), cookie flags (`HttpOnly`/`SameSite`/`Secure`), `TRACE`/XST reflection, exposed dotfiles/debug routes (`/.env`, `/.git/HEAD`, `/actuator/env`, `/phpinfo.php`, `/server-status`, `/debug/vars`), stack trace & secret leaks, path traversal (incl. URL-encoded) | CWE-942, CWE-16, CWE-614, CWE-538, CWE-527, CWE-209, CWE-798, CWE-22 |
 | **`AISecurityAgent`** | Prompt injection canary & system-prompt leak checks; tool-execution envelope checks (rejects schemas, blocked thoughts, quoting refusals, conversational prose) | OWASP LLM01 / LLM07 (2025) |
 | **`EvidenceVault`** | Full 64-char canonical SHA-256 over method, URL, status, headers, body, payload, response sample; enforces recorded-copy membership check | Artifact integrity & curl replay |
 | **`QualityGateEngine`** | Single-source-of-truth coverage thresholds (`core/config.py`: `80.0%` target, `60.0%` warning floor); rejects unrecorded/tampered proofs, WAF/SPA noise, and unverified `AI_SECURITY` findings | Coverage & evidence audit |
@@ -151,7 +151,7 @@ Run `python cli.py --dashboard` to open `http://127.0.0.1:8080`:
 
 ## ✅ Verification: Tests & Benchmarks
 
-### 1. Full Automated Test Suite (`48/48` Passing)
+### 1. Full Automated Test Suite (`52/52` Passing)
 ```bash
 python -m pytest tests/ -v
 ```
@@ -160,6 +160,7 @@ tests/test_ai_sec_agent.py (10 tests)              - LLM01/LLM07 positive & fals
 tests/test_benchmark_corpus.py (1 test)            - 30-case synthetic corpus (delegates to AIBrain)
 tests/test_cvss_engine.py (3 tests)                - FIRST CVSS v3.1 calculation checks
 tests/test_dashboard.py (2 tests)                  - Security headers, traversal block, live scan E2E
+tests/test_expanded_vuln_detection.py (4 tests)    - Multi-hop/OpenAPI/JS, SSTI/CMDi/Redirect/GQL, dotfiles/cookies/TRACE/leaks
 tests/test_false_negative_prevention.py (5 tests)  - Multi-cloud SSRF, IDOR HTML, admin, UNION SQLi
 tests/test_false_positive_elimination.py (4 tests) - SPA catch-all, login trap, WAF challenge
 tests/test_full_pipeline.py (1 test)               - End-to-end 5-wave run on mock_target/app.py
@@ -171,7 +172,7 @@ tests/test_regression_engine.py (6 tests)          - Replay, override, CORS/AI/I
 tests/test_reporter_exploit_narrative.py (1 test)  - HTML/MD narrative & Kali verification output
 tests/test_threat_model.py (1 test)                - Architectural STRIDE synthesis
 
-============================= 48 passed in 12.77s =============================
+============================= 52 passed =============================
 ```
 
 ### 2. End-to-End Pipeline Benchmark (Heuristic + Simulated-LLM HTTP Modes)

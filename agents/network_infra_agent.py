@@ -1,37 +1,95 @@
 """
 Wave 3: Infrastructure, Network & Configuration Specialist Agent.
-Probes for CORS misconfigurations, directory path traversal, sensitive file exposure,
-and missing security hardening headers.
+Probes for CORS misconfigurations (arbitrary & null origin), security hardening headers
+(incl. HSTS/Referrer-Policy/Permissions-Policy), insecure cookie flags, TRACE/XST reflection,
+exposed sensitive files/dotfiles (/.env, /.git/HEAD, /actuator/env, /phpinfo.php, etc.),
+verbose stack traces/leaked secrets, and directory path traversal.
 """
 
-from typing import List, Dict, Any, Optional
+import re
+from typing import Dict, List, Optional, Tuple
 from urllib.parse import urlencode
 import httpx
+
 from agents.base_agent import BaseAgent
-from core.schemas import ServiceEndpoint, VulnerabilityFinding, ConfidenceLevel, TargetScope
+from core.cvss_engine import CVSSEngine
 from core.evidence_vault import EvidenceVault
 from core.llm_brain import AIBrain
-from core.cvss_engine import CVSSEngine
+from core.schemas import ConfidenceLevel, ServiceEndpoint, TargetScope, VulnerabilityFinding
+
+_SENSITIVE_FILES: List[Tuple[str, str, str, re.Pattern]] = [
+    (
+        "/.env",
+        "Exposed Environment Configuration File (/.env)",
+        "CWE-538",
+        re.compile(r"(?m)^(DB_PASSWORD|DB_HOST|SECRET_KEY|APP_KEY|DATABASE_URL|AWS_SECRET_ACCESS_KEY|OPENAI_API_KEY|JWT_SECRET)\s*=", re.IGNORECASE),
+    ),
+    (
+        "/.git/HEAD",
+        "Exposed Git Repository Metadata (/.git/HEAD)",
+        "CWE-527",
+        re.compile(r"^(ref:\s+refs/heads/[A-Za-z0-9._/\-]+|[0-9a-f]{40})\s*$", re.MULTILINE),
+    ),
+    (
+        "/.git/config",
+        "Exposed Git Repository Config (/.git/config)",
+        "CWE-527",
+        re.compile(r"\[core\].*repositoryformatversion", re.DOTALL | re.IGNORECASE),
+    ),
+    (
+        "/actuator/env",
+        "Exposed Spring Boot Actuator Environment (/actuator/env)",
+        "CWE-215",
+        re.compile(r'"propertySources"\s*:.*"activeProfiles"\s*:', re.DOTALL),
+    ),
+    (
+        "/phpinfo.php",
+        "Exposed PHP Info Diagnostic Page (/phpinfo.php)",
+        "CWE-200",
+        re.compile(r"(<title>phpinfo\(\)</title>|PHP Version\s+\d+\.\d+)", re.IGNORECASE),
+    ),
+    (
+        "/server-status",
+        "Exposed Apache Server Status Page (/server-status)",
+        "CWE-200",
+        re.compile(r"Apache Server Status.*Total accesses", re.DOTALL | re.IGNORECASE),
+    ),
+    (
+        "/debug/vars",
+        "Exposed Go expvar Debug Endpoint (/debug/vars)",
+        "CWE-215",
+        re.compile(r'"cmdline"\s*:.*"memstats"\s*:', re.DOTALL),
+    ),
+]
+
+_STACK_OR_SECRET_PATTERNS: List[Tuple[str, re.Pattern]] = [
+    ("Python Traceback", re.compile(r"Traceback \(most recent call last\):")),
+    ("AWS Access Key", re.compile(r"\bAKIA[0-9A-Z]{16}\b")),
+    ("Private Key Block", re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----")),
+    ("Django Debug Mode", re.compile(r"You're seeing this error because you have\s*<code>DEBUG\s*=\s*True</code>", re.IGNORECASE)),
+    ("Node/Express Stack Trace", re.compile(r"at\s+[A-Za-z0-9_$.]+\s+\(/[^)]+\.(?:js|ts):\d+:\d+\)")),
+]
 
 
 class NetworkInfraAgent(BaseAgent):
-    """Specialist agent targeting Infrastructure, Configuration, and Path Traversal flaws."""
+    """Specialist agent targeting Infrastructure, Configuration, Exposure, and Path Traversal flaws."""
 
     def __init__(
         self,
         scope: TargetScope,
         vault: EvidenceVault,
         brain: AIBrain,
-        transport: Optional[httpx.AsyncBaseTransport] = None
+        transport: Optional[httpx.AsyncBaseTransport] = None,
     ):
         super().__init__("NetworkInfraAgent", scope, vault, brain, transport=transport)
 
     async def execute(self, endpoints: List[ServiceEndpoint]) -> List[VulnerabilityFinding]:
         findings: List[VulnerabilityFinding] = []
+        base_url = self.scope.target_url.rstrip("/")
+        is_https = base_url.lower().startswith("https://")
 
         async with self.get_client(timeout=5.0) as client:
-            # Test 1: Global Security Headers on Base Target
-            base_url = self.scope.target_url
+            # Test 1: Global Security Headers & Cookie Flags on Base Target
             res = await self._send_request(client, "GET", base_url)
             if res is not None:
                 headers = {k.lower(): v for k, v in res.headers.items()}
@@ -42,6 +100,10 @@ class NetworkInfraAgent(BaseAgent):
                     missing_headers.append("X-Frame-Options")
                 if "x-content-type-options" not in headers:
                     missing_headers.append("X-Content-Type-Options")
+                if "referrer-policy" not in headers:
+                    missing_headers.append("Referrer-Policy")
+                if is_https and "strict-transport-security" not in headers:
+                    missing_headers.append("Strict-Transport-Security (HSTS)")
 
                 if missing_headers:
                     evidence = self.record_finding_evidence(
@@ -49,10 +111,10 @@ class NetworkInfraAgent(BaseAgent):
                         url=base_url,
                         status_code=res.status_code,
                         payload="Header Audit Probe",
-                        response_body="\n".join([f"{k}: {v}" for k, v in res.headers.items()])
+                        response_body="\n".join([f"{k}: {v}" for k, v in res.headers.items()]),
                     )
                     cvss = CVSSEngine.get_template_metrics("misconfig")
-                    finding = VulnerabilityFinding(
+                    findings.append(VulnerabilityFinding(
                         finding_id=f"VULN-HDR-{len(findings)+1:03d}",
                         title=f"Missing Critical Security Hardening Headers: {', '.join(missing_headers)}",
                         severity=cvss.severity,
@@ -64,56 +126,100 @@ class NetworkInfraAgent(BaseAgent):
                         affected_parameter="HTTP Response Headers",
                         cvss=cvss,
                         confidence=ConfidenceLevel.CERTAIN,
-                        description=f"The application responds without critical security defenses ({', '.join(missing_headers)}), increasing susceptibility to clickjacking and MIME-type sniffing.",
-                        plain_english_summary="The server is missing browser security shield instructions. These headers tell browsers not to allow other websites to frame your site inside an invisible window (clickjacking) or guess file types dangerously.",
-                        where_is_the_flaw=f"HTTP response headers on base URL '{base_url}'. The web server configuration is missing defensive HTTP headers: {', '.join(missing_headers)}.",
-                        how_attacker_exploits="1. Attacker embeds your website in an invisible iframe on a malicious webpage (Clickjacking).\n2. The attacker tricks a logged-in user into clicking buttons on the overlay, unknowingly performing transactions or altering account settings.",
-                        real_world_impact="Clickjacking & MIME Spoofing: Users can be tricked into performing unintended state changes, or browsers can be tricked into executing malicious scripts via MIME confusion.",
-                        reproduction_steps=[
-                            f"Send GET request to {base_url}",
-                            "Inspect response headers to verify absence of CSP, X-Frame-Options, or X-Content-Type-Options"
-                        ],
-                        kali_manual_verification=f"""# Step 1: In Kali Linux Terminal, fetch HTTP response headers:
-curl -s -I '{base_url}'
-
-# Step 2: Check for absence of required defense headers:
-# - Content-Security-Policy
-# - X-Frame-Options
-# - X-Content-Type-Options
-
-# Step 3: Verify with curl grep:
-curl -s -I '{base_url}' | grep -iE 'content-security-policy|x-frame-options|x-content-type-options'""",
+                        description=f"Application omits defensive response headers: {', '.join(missing_headers)}.",
+                        plain_english_summary="The server is missing browser security shield headers that prevent clickjacking, MIME-type confusion, referrer leakage, and protocol downgrades.",
+                        where_is_the_flaw=f"HTTP response headers on '{base_url}'.",
+                        how_attacker_exploits="1. Embed target inside an iframe for clickjacking.\n2. Abuse missing MIME/CSP/HSTS protections.",
+                        real_world_impact="Clickjacking, MIME sniffing, and weakened defense-in-depth against XSS/MITM.",
+                        reproduction_steps=[f"Send GET {base_url}", "Inspect response headers"],
+                        kali_manual_verification=f"curl -s -I '{base_url}'",
                         evidence=evidence,
-                        remediation_advice="Configure reverse proxy or web application middleware to return defensive security headers.",
-                        remediation_code_sample="""# Secure Nginx Configuration:
-add_header X-Frame-Options "DENY" always;
-add_header X-Content-Type-Options "nosniff" always;
-add_header Content-Security-Policy "default-src 'self';" always;""",
+                        remediation_advice="Add CSP, X-Frame-Options, X-Content-Type-Options, Referrer-Policy, and HSTS (HTTPS).",
+                        remediation_code_sample='add_header X-Frame-Options "DENY" always;\nadd_header X-Content-Type-Options "nosniff" always;',
                         discovered_by_agent=self.name,
-                        verified_by_gate=False
-                    )
-                    findings.append(finding)
+                        reasoning_mode="heuristic",
+                        verified_by_gate=False,
+                    ))
 
-            # Test 2: CORS Misconfiguration (Insecure Origin Reflection)
-            test_origin = "https://evil-attacker-domain.com"
-            cors_res = await self._send_request(client, "GET", base_url, headers={"Origin": test_origin})
-            if cors_res is not None:
+                # Test 1b: Insecure Cookie Flags
+                set_cookies = res.headers.get_list("set-cookie")
+                insecure_cookies = []
+                for sc in set_cookies:
+                    scl = sc.lower()
+                    cookie_name = sc.split("=", 1)[0].strip()
+                    missing_flags = []
+                    if "httponly" not in scl:
+                        missing_flags.append("HttpOnly")
+                    if "samesite" not in scl:
+                        missing_flags.append("SameSite")
+                    if is_https and "secure" not in scl:
+                        missing_flags.append("Secure")
+                    if missing_flags:
+                        insecure_cookies.append(f"{cookie_name} (missing: {', '.join(missing_flags)})")
+
+                if insecure_cookies:
+                    evidence = self.record_finding_evidence(
+                        method="GET",
+                        url=base_url,
+                        status_code=res.status_code,
+                        payload="Cookie Attribute Audit",
+                        response_body="\n".join(set_cookies),
+                    )
+                    cvss = CVSSEngine.create_metrics(av="N", ac="H", pr="N", ui="R", s="U", c="L", i="L", a="N")
+                    findings.append(VulnerabilityFinding(
+                        finding_id=f"VULN-COOKIE-{len(findings)+1:03d}",
+                        title="Insecure Cookie Security Attributes",
+                        severity=cvss.severity,
+                        category="COOKIE_SECURITY",
+                        owasp_top10="A05:2021-Security Misconfiguration",
+                        cwe_id="CWE-614",
+                        affected_url=base_url,
+                        http_method="GET",
+                        affected_parameter="Set-Cookie",
+                        cvss=cvss,
+                        confidence=ConfidenceLevel.CERTAIN,
+                        description=f"Cookies missing hardening flags: {'; '.join(insecure_cookies)}.",
+                        plain_english_summary="Session cookies lack browser safety locks, making them easier to steal via scripts, CSRF, or unencrypted connections.",
+                        where_is_the_flaw=f"Set-Cookie headers on '{base_url}'.",
+                        how_attacker_exploits="1. Missing HttpOnly allows XSS to read document.cookie.\n2. Missing SameSite enables CSRF.\n3. Missing Secure risks plaintext transmission.",
+                        real_world_impact="Session hijacking and cross-site request forgery.",
+                        reproduction_steps=[f"Inspect Set-Cookie headers on {base_url}"],
+                        kali_manual_verification=f"curl -s -I '{base_url}' | grep -i '^set-cookie:'",
+                        evidence=evidence,
+                        remediation_advice="Set HttpOnly, Secure (HTTPS), and SameSite=Lax/Strict on session cookies.",
+                        remediation_code_sample="response.set_cookie('session', val, httponly=True, secure=True, samesite='lax')",
+                        discovered_by_agent=self.name,
+                        reasoning_mode="heuristic",
+                        verified_by_gate=False,
+                    ))
+
+            # Test 2: CORS Misconfiguration (Arbitrary Origin + Null Origin Reflection)
+            for test_origin in ("https://evil-attacker-domain.com", "null"):
+                cors_res = await self._send_request(client, "GET", base_url, headers={"Origin": test_origin})
+                if cors_res is None:
+                    continue
                 cors_h = {k.lower(): v for k, v in cors_res.headers.items()}
                 allow_origin = cors_h.get("access-control-allow-origin", "")
                 allow_creds = cors_h.get("access-control-allow-credentials", "").lower() == "true"
 
-                if (allow_origin == "*" and allow_creds) or (allow_origin == test_origin):
+                vulnerable_cors = (
+                    (allow_origin == "*" and allow_creds)
+                    or (allow_origin == test_origin and (test_origin != "null" or allow_creds))
+                )
+                if vulnerable_cors:
                     evidence = self.record_finding_evidence(
                         method="GET",
                         url=base_url,
                         status_code=cors_res.status_code,
                         payload=f"Origin: {test_origin}",
-                        response_body=f"Access-Control-Allow-Origin: {allow_origin}\nAccess-Control-Allow-Credentials: {allow_creds}"
+                        response_body=f"Access-Control-Allow-Origin: {allow_origin}\nAccess-Control-Allow-Credentials: {allow_creds}",
+                        headers={"Origin": test_origin},
                     )
                     cvss = CVSSEngine.get_template_metrics("cors")
-                    finding = VulnerabilityFinding(
+                    label = "Null Origin" if test_origin == "null" else "Arbitrary Origin"
+                    findings.append(VulnerabilityFinding(
                         finding_id=f"VULN-CORS-{len(findings)+1:03d}",
-                        title="Permissive Cross-Origin Resource Sharing (CORS) Misconfiguration",
+                        title=f"Permissive Cross-Origin Resource Sharing (CORS) — {label} Reflection",
                         severity=cvss.severity,
                         category="SECURITY_MISCONFIG",
                         owasp_top10="A05:2021-Security Misconfiguration",
@@ -123,61 +229,182 @@ add_header Content-Security-Policy "default-src 'self';" always;""",
                         affected_parameter="Origin Header",
                         cvss=cvss,
                         confidence=ConfidenceLevel.CERTAIN,
-                        description="The CORS policy dynamically reflects arbitrary origins with credential sharing allowed, enabling cross-origin data theft.",
-                        plain_english_summary="The server has an overly permissive Cross-Origin policy that accepts requests from any external website and shares private user cookies. This breaks the browser's standard security boundaries.",
-                        where_is_the_flaw=f"CORS response headers on '{base_url}'. The server dynamically mirrors the untrusted incoming 'Origin' header ({test_origin}) into 'Access-Control-Allow-Origin' alongside 'Access-Control-Allow-Credentials: true'.",
-                        how_attacker_exploits="1. Attacker hosts a malicious webpage that executes a background fetch request to your API.\n2. When a logged-in user visits the attacker's page, the browser attaches their private session cookies.\n3. Because the server allows any origin with credentials, the attacker's script reads and exfiltrates the user's private data.",
-                        real_world_impact="Silent User Data Theft: Malicious third-party sites can read personal user profiles, private messages, account balances, and sensitive transaction histories.",
-                        reproduction_steps=[
-                            f"Issue request with header 'Origin: {test_origin}'",
-                            "Verify reflection in Access-Control-Allow-Origin response header"
-                        ],
-                        kali_manual_verification=f"""# Step 1: In Kali Linux Terminal, send cross-origin preflight request:
-curl -v -s -I -X GET '{base_url}' \\
-  -H "Origin: {test_origin}"
-
-# Step 2: Check returned headers for permissive wildcard reflection:
-# Access-Control-Allow-Origin: {test_origin} (or *)
-# Access-Control-Allow-Credentials: true
-
-# Step 3: Confirm browser exploitation via curl test:
-curl -s -i -X GET '{base_url}' -H "Origin: {test_origin}" | grep -i 'access-control-allow'""",
+                        description=f"CORS reflects Origin '{test_origin}' (credentials={allow_creds}), enabling cross-origin reads.",
+                        plain_english_summary="The server allows untrusted websites (or sandboxed null origins) to read private authenticated API responses.",
+                        where_is_the_flaw=f"CORS response headers on '{base_url}'.",
+                        how_attacker_exploits=f"1. Send request with `Origin: {test_origin}`.\n2. Server mirrors origin in Access-Control-Allow-Origin.",
+                        real_world_impact="Cross-origin theft of authenticated user data.",
+                        reproduction_steps=[f"Send GET {base_url} with Origin: {test_origin}"],
+                        kali_manual_verification=f"curl -s -i '{base_url}' -H 'Origin: {test_origin}' | grep -i 'access-control-allow'",
                         evidence=evidence,
-                        remediation_advice="Enforce a strict server-side whitelist of trusted domains and avoid echoing arbitrary Origin headers.",
-                        remediation_code_sample="""# Secure FastAPI CORS Setup:
-origins = ["https://trusted-domain.com"]
-app.add_middleware(CORSMiddleware, allow_origins=origins, allow_credentials=True)""",
+                        remediation_advice="Enforce a strict allowlist of trusted origins; never reflect arbitrary origins or 'null' with credentials.",
+                        remediation_code_sample='CORSMiddleware(app, allow_origins=["https://trusted.example.com"], allow_credentials=True)',
                         discovered_by_agent=self.name,
-                        verified_by_gate=False
-                    )
-                    findings.append(finding)
+                        reasoning_mode="heuristic",
+                        verified_by_gate=False,
+                    ))
+                    break
 
-            # Test 3: Path Traversal / Arbitrary File Read
+            # Test 2b: HTTP TRACE / Cross-Site Tracing (XST)
+            trace_canary = "VAPT_TRACE_CANARY_8821"
+            trace_res = await self._send_request(
+                client,
+                "TRACE",
+                base_url,
+                headers={"X-VAPT-Trace-Canary": trace_canary},
+                timeout=3.0,
+                follow_redirects=False,
+            )
+            if trace_res is not None and trace_res.status_code == 200 and trace_canary in trace_res.text:
+                evidence = self.record_finding_evidence(
+                    method="TRACE",
+                    url=base_url,
+                    status_code=trace_res.status_code,
+                    payload=f"X-VAPT-Trace-Canary: {trace_canary}",
+                    response_body=trace_res.text,
+                    headers={"X-VAPT-Trace-Canary": trace_canary},
+                )
+                cvss = CVSSEngine.create_metrics(av="N", ac="H", pr="N", ui="R", s="U", c="L", i="N", a="N")
+                findings.append(VulnerabilityFinding(
+                    finding_id=f"VULN-TRACE-{len(findings)+1:03d}",
+                    title="HTTP TRACE Method Enabled (Cross-Site Tracing / XST)",
+                    severity=cvss.severity,
+                    category="SECURITY_MISCONFIG",
+                    owasp_top10="A05:2021-Security Misconfiguration",
+                    cwe_id="CWE-693",
+                    affected_url=base_url,
+                    http_method="TRACE",
+                    affected_parameter="HTTP Method",
+                    cvss=cvss,
+                    confidence=ConfidenceLevel.CERTAIN,
+                    description="HTTP TRACE echoed custom request headers verbatim back in the response body.",
+                    plain_english_summary="The server mirrors raw incoming HTTP requests back to callers, exposing sensitive headers if chained with client-side bugs.",
+                    where_is_the_flaw=f"HTTP method handling on '{base_url}'.",
+                    how_attacker_exploits="1. Issue HTTP TRACE request with diagnostic header.\n2. Confirm server reflects header value.",
+                    real_world_impact="Diagnostic header/cookie disclosure and defense-in-depth weakness.",
+                    reproduction_steps=[f"Send TRACE {base_url} with X-VAPT-Trace-Canary header"],
+                    kali_manual_verification=f"curl -s -X TRACE -H 'X-VAPT-Trace-Canary: {trace_canary}' '{base_url}'",
+                    evidence=evidence,
+                    remediation_advice="Disable TRACE/TRACK HTTP methods at the web server or reverse proxy.",
+                    remediation_code_sample="if ($request_method = TRACE) { return 405; }",
+                    discovered_by_agent=self.name,
+                    reasoning_mode="heuristic",
+                    verified_by_gate=False,
+                ))
+
+            # Test 2c: Exposed Sensitive Files & Dotfiles
+            for path, title, cwe_id, pattern in _SENSITIVE_FILES:
+                file_url = f"{base_url}{path}"
+                f_res = await self._send_request(client, "GET", file_url, timeout=3.0, follow_redirects=False)
+                if f_res is None or f_res.status_code != 200:
+                    continue
+                if "<!doctype html" in f_res.text.lower() and path in ("/.env", "/.git/HEAD", "/.git/config", "/actuator/env", "/debug/vars"):
+                    continue
+                if any(w in f_res.text.lower() for w in ["just a moment...", "challenges.cloudflare.com", "cf-chl-widget"]):
+                    continue
+                if pattern.search(f_res.text):
+                    evidence = self.record_finding_evidence(
+                        method="GET",
+                        url=file_url,
+                        status_code=f_res.status_code,
+                        payload=f"GET {path}",
+                        response_body=f_res.text,
+                    )
+                    cvss = CVSSEngine.create_metrics(av="N", ac="L", pr="N", ui="N", s="U", c="H", i="N", a="N")
+                    findings.append(VulnerabilityFinding(
+                        finding_id=f"VULN-FILE-{len(findings)+1:03d}",
+                        title=title,
+                        severity=cvss.severity,
+                        category="SENSITIVE_FILE",
+                        owasp_top10="A05:2021-Security Misconfiguration",
+                        cwe_id=cwe_id,
+                        affected_url=file_url,
+                        http_method="GET",
+                        affected_parameter=path,
+                        cvss=cvss,
+                        confidence=ConfidenceLevel.CERTAIN,
+                        description=f"Sensitive configuration or repository metadata file accessible anonymously at {path}.",
+                        plain_english_summary="A private server configuration, source-code, or diagnostic file is publicly downloadable over the internet.",
+                        where_is_the_flaw=f"Public web root serving '{file_url}'.",
+                        how_attacker_exploits=f"1. Request `{file_url}`.\n2. Harvest exposed credentials, source history, or internal environment config.",
+                        real_world_impact="Credential leak, source code disclosure, and full application compromise.",
+                        reproduction_steps=[f"GET {file_url}", "Verify sensitive file signature in HTTP 200 response"],
+                        kali_manual_verification=f"curl -s -i '{file_url}'",
+                        evidence=evidence,
+                        remediation_advice="Block public access to dotfiles, VCS directories, and internal diagnostic/actuator routes.",
+                        remediation_code_sample="location ~ /\\.(env|git) { deny all; return 404; }",
+                        discovered_by_agent=self.name,
+                        reasoning_mode="heuristic",
+                        verified_by_gate=False,
+                    ))
+
+            # Test 3: Path Traversal / Arbitrary File Read + Stack Trace / Secret Leak Scan
             for ep in endpoints:
                 if ep.surface_category == "STATIC":
                     continue
                 endpoint_responded = False
 
+                # Passive response scan for verbose stack traces / leaked keys on normal GET
+                base_ep_res = await self._send_request(client, "GET", ep.url, timeout=3.0)
+                if base_ep_res is not None:
+                    endpoint_responded = True
+                    for leak_label, leak_re in _STACK_OR_SECRET_PATTERNS:
+                        if leak_re.search(base_ep_res.text):
+                            evidence = self.record_finding_evidence(
+                                method="GET",
+                                url=ep.url,
+                                status_code=base_ep_res.status_code,
+                                payload="Passive Response Inspection",
+                                response_body=base_ep_res.text,
+                            )
+                            cvss = CVSSEngine.create_metrics(av="N", ac="L", pr="N", ui="N", s="U", c="H" if "Key" in leak_label else "L", i="N", a="N")
+                            findings.append(VulnerabilityFinding(
+                                finding_id=f"VULN-LEAK-{len(findings)+1:03d}",
+                                title=f"Sensitive Information Disclosure ({leak_label}) on {ep.url}",
+                                severity=cvss.severity,
+                                category="INFO_DISCLOSURE",
+                                owasp_top10="A05:2021-Security Misconfiguration",
+                                cwe_id="CWE-798" if "Key" in leak_label else "CWE-209",
+                                affected_url=ep.url,
+                                http_method="GET",
+                                affected_parameter=None,
+                                cvss=cvss,
+                                confidence=ConfidenceLevel.CERTAIN,
+                                description=f"Response body discloses {leak_label}.",
+                                plain_english_summary="The application leaks internal debug stack traces or hardcoded secret keys directly in HTTP responses.",
+                                where_is_the_flaw=f"Endpoint 'GET {ep.url}'.",
+                                how_attacker_exploits=f"1. Request `{ep.url}`.\n2. Extract exposed {leak_label}.",
+                                real_world_impact="Exposed secrets enable account/cloud takeover; stack traces reveal internal paths and frameworks.",
+                                reproduction_steps=[f"GET {ep.url}", f"Observe {leak_label} in response"],
+                                kali_manual_verification=f"curl -s -i '{ep.url}'",
+                                evidence=evidence,
+                                remediation_advice="Disable debug mode in production, return generic error responses, and rotate any exposed secrets.",
+                                remediation_code_sample="DEBUG = False  # Return generic 500 error JSON without traceback",
+                                discovered_by_agent=self.name,
+                                reasoning_mode="heuristic",
+                                verified_by_gate=False,
+                            ))
+                            break
+
                 traversal_params = ep.parameters if ep.parameters else ["file", "path", "filename", "doc", "view", "page"]
                 traversal_payloads = [
                     "../../../../etc/passwd",
-                    "..\\..\\..\\..\\windows\\win.ini"
+                    "..%2f..%2f..%2f..%2fetc%2fpasswd",
+                    "..\\..\\..\\..\\windows\\win.ini",
                 ]
 
-                for p in traversal_params[:3]:
+                for p in traversal_params[:10]:
                     for payload in traversal_payloads:
                         probe_params = {p: payload}
                         res = await self._send_request(client, ep.method, ep.url, params=probe_params)
                         if res is not None:
                             endpoint_responded = True
                         if res is not None and res.status_code == 200:
-                            # Skip WAF challenge / block pages
                             if any(k in res.text.lower() for k in ["just a moment...", "challenges.cloudflare.com", "cf-chl-widget", "attention required! | cloudflare"]):
                                 continue
 
-                            # Check for genuine host file disclosure
                             is_passwd = "root:x:0:0:" in res.text
-                            is_win_ini = ("[fonts]" in res.text.lower() or "[extensions]" in res.text.lower()) and not ("<!doctype html" in res.text.lower())
+                            is_win_ini = ("[fonts]" in res.text.lower() or "[extensions]" in res.text.lower()) and "<!doctype html" not in res.text.lower()
 
                             if is_passwd or is_win_ini:
                                 evidence = self.record_finding_evidence(
@@ -185,10 +412,10 @@ app.add_middleware(CORSMiddleware, allow_origins=origins, allow_credentials=True
                                     url=f"{ep.url}?{urlencode(probe_params)}",
                                     status_code=res.status_code,
                                     payload=payload,
-                                    response_body=res.text
+                                    response_body=res.text,
                                 )
                                 cvss = CVSSEngine.create_metrics(av="N", ac="L", pr="N", ui="N", s="U", c="H", i="N", a="N")
-                                finding = VulnerabilityFinding(
+                                findings.append(VulnerabilityFinding(
                                     finding_id=f"VULN-TRAV-{len(findings)+1:03d}",
                                     title=f"Path Traversal Arbitrary File Read in '{p}'",
                                     severity=cvss.severity,
@@ -200,35 +427,20 @@ app.add_middleware(CORSMiddleware, allow_origins=origins, allow_credentials=True
                                     affected_parameter=p,
                                     cvss=cvss,
                                     confidence=ConfidenceLevel.CERTAIN,
-                                    description="Arbitrary file system paths can be read due to insufficient validation of path traversal dot-dot-slash sequence.",
-                                    plain_english_summary="The application takes a filename from the user and looks it up on the hard drive without verifying that it stays in the allowed folder. Using '../' (dot-dot-slash), an attacker can escape the web folder and read any system file on the server.",
-                                    where_is_the_flaw=f"Endpoint '{ep.method} {ep.url}' at parameter '{p}'. The backend file loading function opens file paths directly without verifying if the resolved canonical path is confined to the base directory.",
-                                    how_attacker_exploits=f"1. Attacker sends a path containing traversal sequences like '{payload}'.\n2. The operating system navigates up the directory hierarchy to the root filesystem.\n3. The server reads and returns sensitive files such as operating system accounts, environment variables, or secret keys.",
-                                    real_world_impact="Severe File System & Secret Exposure: Direct read access to server configuration files, database credentials, environment variables, and password hashes.",
-                                    reproduction_steps=[
-                                        f"Send {ep.method} request with parameter {p}={payload}",
-                                        "Observe server host file contents returned in response"
-                                    ],
-                                    kali_manual_verification=f"""# Step 1: In Kali Linux Terminal, send path traversal payload:
-curl -v -s -i -X {ep.method} '{ep.url}?{p}={payload}'
-
-# Step 2: Confirm local file system leakage:
-# - Linux: verify presence of root account line: "root:x:0:0:root:/root:/bin/bash"
-# - Windows: verify [fonts] or [extensions] section headers
-
-# Step 3: Test alternative encoded traversal representations:
-curl -s -i -X {ep.method} '{ep.url}?{p}=..%2F..%2F..%2F..%2Fetc%2Fpasswd'""",
+                                    description="Arbitrary file system paths can be read due to insufficient validation of path traversal sequences.",
+                                    plain_english_summary="The application accepts '../' path sequences and lets attackers escape the allowed folder to read host system files.",
+                                    where_is_the_flaw=f"Endpoint '{ep.method} {ep.url}' parameter '{p}'.",
+                                    how_attacker_exploits=f"1. Send `{p}={payload}`.\n2. Server reads and returns host file contents.",
+                                    real_world_impact="Disclosure of OS files, credentials, and application secrets.",
+                                    reproduction_steps=[f"Send {ep.method} {ep.url} with {p}={payload}"],
+                                    kali_manual_verification=f"curl -s -i -X {ep.method} '{ep.url}?{urlencode(probe_params)}'",
                                     evidence=evidence,
-                                    remediation_advice="Resolve canonical paths and verify the normalized path is strictly confined to the designated base directory.",
-                                    remediation_code_sample="""# Secure File Resolution (Python pathlib):
-safe_dir = Path("/safe/storage/").resolve()
-target_path = (safe_dir / user_input).resolve()
-if not target_path.is_relative_to(safe_dir):
-    raise PermissionError("Path traversal attempt detected")""",
+                                    remediation_advice="Resolve canonical paths and verify containment within an allowed base directory.",
+                                    remediation_code_sample="target = (safe_dir / user_input).resolve()\nif not target.is_relative_to(safe_dir): raise PermissionError()",
                                     discovered_by_agent=self.name,
-                                    verified_by_gate=False
-                                )
-                                findings.append(finding)
+                                    reasoning_mode="heuristic",
+                                    verified_by_gate=False,
+                                ))
                                 ep.tested_vectors.append("PATH_TRAVERSAL")
                                 break
 

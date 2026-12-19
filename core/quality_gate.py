@@ -264,7 +264,33 @@ class QualityGateEngine:
                         rejection_reasons["unverified_ai_tool_execution"] = rejection_reasons.get("unverified_ai_tool_execution", 0) + 1
                         continue
 
-            # 8. Deduplicate across agents by url + parameter + cwe
+            # 8. Verify SSTI / COMMAND_INJECTION / OPEN_REDIRECT / GRAPHQL / SENSITIVE_FILE / COOKIE_SECURITY / INFO_DISCLOSURE
+            if finding.category == "OPEN_REDIRECT":
+                if finding.evidence.response_status_code not in (301, 302, 303, 307, 308) or "location:" not in body_sample:
+                    rejection_reasons["unverified_open_redirect"] = rejection_reasons.get("unverified_open_redirect", 0) + 1
+                    continue
+            elif finding.category == "SSTI":
+                if "{{" in body_sample or "<%=" in body_sample:
+                    rejection_reasons["unverified_ssti_echo"] = rejection_reasons.get("unverified_ssti_echo", 0) + 1
+                    continue
+            elif finding.category == "COMMAND_INJECTION":
+                if "$((" in body_sample:
+                    rejection_reasons["unverified_cmdi_echo"] = rejection_reasons.get("unverified_cmdi_echo", 0) + 1
+                    continue
+            elif finding.category == "GRAPHQL":
+                if '"__schema"' not in body_sample or '"types"' not in body_sample:
+                    rejection_reasons["unverified_graphql_introspection"] = rejection_reasons.get("unverified_graphql_introspection", 0) + 1
+                    continue
+            elif finding.category == "SENSITIVE_FILE":
+                if finding.evidence.response_status_code != 200 or ("<!doctype html" in body_sample and ".php" not in finding.affected_url.lower() and "server-status" not in finding.affected_url.lower()):
+                    rejection_reasons["unverified_sensitive_file"] = rejection_reasons.get("unverified_sensitive_file", 0) + 1
+                    continue
+            elif finding.category == "COOKIE_SECURITY":
+                if "=" not in body_sample:
+                    rejection_reasons["unverified_cookie_finding"] = rejection_reasons.get("unverified_cookie_finding", 0) + 1
+                    continue
+
+            # 9. Deduplicate across agents by url + parameter + cwe
             dedup_key = f"{finding.affected_url}::{finding.affected_parameter}::{finding.cwe_id}"
             if dedup_key in seen_fingerprints:
                 rejection_reasons["duplicate_finding_across_agents"] = rejection_reasons.get("duplicate_finding_across_agents", 0) + 1
