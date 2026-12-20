@@ -17,6 +17,8 @@ from core.schemas import (
     QualityGateStatus
 )
 from pathlib import Path
+from core.attack_chains import correlate_attack_chains
+from core.autonomous_triage import DifferentialCrossVerifier
 from core.config import DEFAULT_MIN_COVERAGE_THRESHOLD, get_scan_profile
 from core.evidence_vault import EvidenceVault
 from core.exploration_graph import DualExplorationGraph
@@ -264,7 +266,11 @@ class VAPTOrchestrator:
                     self._emit("PLANNER", f"Round {r_num}: Converged (0 new intents).", {})
                     break
 
-                self._emit("PLANNER", f"Round {r_num}: Dispatching {len(intents)} prioritized intent(s)...", {})
+                self._emit("PLANNER", f"Round {r_num}: Evaluating {len(intents)} prioritized intent(s)...", {})
+                intents, llm_plan_meta = await planner.reprioritize_with_llm_async(intents, self.brain)
+                if llm_plan_meta.get("llm_planned"):
+                    self._emit("PLANNER", f"Round {r_num}: LLM re-prioritized intents ({llm_plan_meta.get('provider')})", llm_plan_meta)
+
                 round_res = await asyncio.gather(
                     *(agent_registry[it.agent].execute(it.endpoints) for it in intents),
                     return_exceptions=True,
@@ -278,7 +284,7 @@ class VAPTOrchestrator:
                             agent=intent.agent,
                             intent=intent.intent_type,
                             target_asset_id=f"host:{self.recon_data.target_domain}",
-                            reason=f"[P{intent.priority}] {intent.reason}",
+                            reason=f"[P{intent.priority}] {intent.reason}" + (" (LLM-ordered)" if llm_plan_meta.get("llm_planned") else ""),
                             outcome=f"{len(res)} candidate(s)",
                             parent_step_id=intent.parent_step_id,
                             findings_count=len(res),
@@ -287,9 +293,57 @@ class VAPTOrchestrator:
                     elif isinstance(res, Exception):
                         self._emit("WARN", f"Planner intent '{intent.intent_type}' failed: {res}", {})
 
+                # Recursive harvest check: if new findings revealed extra routes, feed back into Asset Graph
+                if not (self.governor and self.governor.summary()["budget_exhausted"]):
+                    re_new, re_findings = await harvester.harvest(self.mapped_endpoints)
+                    if re_new:
+                        self.raw_findings.extend(re_findings)
+                        for nep in re_new:
+                            self.mapped_endpoints.append(nep)
+                            self.exploration_graph.upsert_asset(
+                                node_id=f"ep:{nep.method}:{nep.url}",
+                                asset_type="endpoint",
+                                label=f"{nep.method} {nep.url}",
+                                metadata={"category": nep.surface_category, "source": f"recursive_round_{r_num}"},
+                            )
+                        pending_new_eps = re_new
+                        self.exploration_graph.record_step(
+                            round_num=r_num,
+                            agent="AutonomousReconHarvester",
+                            intent="recursive_asset_expansion",
+                            target_asset_id=f"host:{self.recon_data.target_domain}",
+                            reason=f"Recursive discovery check after Round {r_num}",
+                            outcome=f"{len(re_new)} new endpoint(s)",
+                            parent_step_id=root_step_id,
+                            findings_count=len(re_findings),
+                        )
+
         self._emit("WAVE 3", f"Specialist testing complete. {len(self.raw_findings)} raw findings harvested.", {
             "raw_findings_count": len(self.raw_findings)
         })
+
+        # Intensive (3rd Mode): Differential Cross-Verifier auto-suppresses baseline false positives
+        triage_stats = None
+        if self.exploration_graph is not None:
+            cross_verifier = DifferentialCrossVerifier(
+                self.scope, self.vault, self.brain, transport=self.transport, governor=self.governor
+            )
+            self.raw_findings, triage_stats = await cross_verifier.verify_candidates(self.raw_findings)
+            if triage_stats["suppressed_false_positives"] > 0:
+                self._emit(
+                    "TRIAGE",
+                    f"Differential Cross-Verifier suppressed {triage_stats['suppressed_false_positives']} baseline false positive(s).",
+                    triage_stats,
+                )
+            self.exploration_graph.record_step(
+                round_num=self.exploration_graph.summary()["planner_rounds_executed"] or 1,
+                agent="DifferentialCrossVerifier",
+                intent="baseline_differential_fp_suppression",
+                target_asset_id=f"host:{self.recon_data.target_domain}",
+                reason="Re-check SQLi, path traversal, and sensitive file candidates against benign controls",
+                outcome=f"confirmed={triage_stats['differentially_confirmed']}, suppressed={triage_stats['suppressed_false_positives']}",
+                parent_step_id=root_step_id,
+            )
 
         # =========================================================================
         # WAVE 4: COVERAGE VERIFICATION & QUALITY GATE (WITH SELF-CORRECTION)
@@ -340,6 +394,8 @@ class VAPTOrchestrator:
             exploration_summary = self.exploration_graph.summary()
             exploration_summary["governor"] = self.governor.summary() if self.governor else None
             exploration_summary["ledger_path"] = str(self.ledger.db_path) if self.ledger else None
+            exploration_summary["differential_triage"] = triage_stats
+            exploration_summary["attack_chains"] = correlate_attack_chains(self.verified_findings)
 
         reporter = ReporterAgent(output_dir=self.report_output_dir)
         self.final_report = reporter.generate_report(

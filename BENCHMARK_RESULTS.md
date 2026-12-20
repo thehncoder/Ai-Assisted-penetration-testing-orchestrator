@@ -2,7 +2,7 @@
 
 **AI-Assisted Penetration Testing Orchestrator**  
 **Author**: Harshit Nigam  
-**Last Verified Suite**: `62/62` pytest tests passing (including Safe vs. Deep vs. Autonomous Intensive 3rd-mode + closed-loop planner & ledger tests)
+**Last Verified Suite**: `66/66` pytest tests passing (including Safe vs. Deep vs. Autonomous Intensive 3rd-mode, differential cross-verifier, attack-chain correlation, constrained LLM planner ordering, and ledger verification tests)
 
 > [!IMPORTANT]
 > **Real-World Accuracy Status**: **Not yet measured on external live production targets or third-party bug-bounty benchmarks.**  

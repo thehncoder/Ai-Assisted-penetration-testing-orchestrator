@@ -677,6 +677,14 @@ async function inspectReport(filename) {
       ${esc(ex.follow_up_steps_spawned ?? 0)} clue-driven follow-ups •
       Requests used: <strong>${esc(ex.governor?.requests_sent ?? "—")}/${esc(ex.governor?.max_requests_budget ?? "∞")}</strong>
     </div>
+    ${ex.differential_triage ? `<div class="muted" style="margin-top:6px;">
+      <strong>Differential Cross-Verifier:</strong>
+      Confirmed: <strong>${esc(ex.differential_triage.differentially_confirmed ?? 0)}</strong> •
+      Auto-suppressed FPs: <strong style="color:${(ex.differential_triage.suppressed_false_positives||0)>0 ? '#4ade80' : '#94a3b8'}">${esc(ex.differential_triage.suppressed_false_positives ?? 0)}</strong> •
+      Reviewed: <strong>${esc(ex.differential_triage.candidates_reviewed ?? 0)}</strong>
+    </div>` : ""}
+    ${renderAttackChains(ex.attack_chains)}
+    ${renderExplorationSvg(ex)}
     ${(ex.exploration_steps || []).length ? `<details style="margin-top:10px;"><summary class="muted" style="cursor:pointer;">View Autonomous Planner Timeline (${ex.exploration_steps.length} steps)</summary>
       <div class="table-wrap" style="margin-top:8px;"><table><thead><tr><th>Step</th><th>Round</th><th>Agent</th><th>Intent</th><th>Reason</th><th>Outcome</th></tr></thead><tbody>
       ${ex.exploration_steps.map(s => `<tr><td><code>${esc(s.step_id)}</code></td><td>${esc(s.round)}</td><td><code>${esc(s.agent)}</code></td><td><code>${esc(s.intent)}</code></td><td>${esc(s.reason)}</td><td>${esc(s.outcome)}</td></tr>`).join("")}
@@ -713,6 +721,43 @@ async function verifyLedger(reportId, findingId, proofHash, btn) {
   const d = await res.json();
   btn.textContent = d.verified ? "Ledger Match" : "Not in Ledger";
   btn.style.color = d.verified ? "#4ade80" : "#facc15";
+}
+
+function renderAttackChains(chains) {
+  if (!Array.isArray(chains) || !chains.length) return "";
+  return `<div style="margin-top:12px;">
+    <strong style="font-size:13px;color:#fff;">Correlated Attack Chains (${chains.length})</strong>
+    ${chains.map(c => `<div style="margin-top:8px;padding:10px 12px;border-radius:8px;background:rgba(239,68,68,0.08);border:1px solid rgba(239,68,68,0.3);font-size:12px;">
+      <div><span class="badge b-${esc(c.severity)}">${esc(c.severity)}</span> <strong>${esc(c.title)}</strong></div>
+      <div class="muted" style="margin-top:4px;">${esc(c.summary)}</div>
+      <div style="margin-top:4px;color:#86efac;"><strong>Break Chain:</strong> ${esc(c.defensive_breakpoint)}</div>
+    </div>`).join("")}
+  </div>`;
+}
+
+function renderExplorationSvg(ex) {
+  const steps = (ex && Array.isArray(ex.exploration_steps)) ? ex.exploration_steps.slice(0, 14) : [];
+  if (!steps.length) return "";
+  const w = 780, rowH = 28, h = Math.max(120, 44 + steps.length * rowH);
+  const cxRoot = 110, cyRoot = Math.floor(h / 2);
+  let edges = "", nodes = "";
+  steps.forEach((s, i) => {
+    const y = 30 + i * rowH;
+    const x = s.parent_step_id ? 390 : 250;
+    const fill = (s.findings_count || 0) > 0 ? "#ef4444" : "#38bdf8";
+    edges += `<line x1="${cxRoot}" y1="${cyRoot}" x2="${x}" y2="${y}" stroke="#1e293b" stroke-width="1.5"/>`;
+    nodes += `<circle cx="${x}" cy="${y}" r="6" fill="${fill}"/>`;
+    nodes += `<text x="${x + 12}" y="${y + 4}" fill="#cbd5e1" font-size="11" font-family="Consolas,monospace">${esc(s.step_id)} R${esc(s.round)} ${esc(s.agent)}: ${esc(s.intent)} (${esc(s.outcome)})</text>`;
+  });
+  return `<details style="margin-top:10px;"><summary class="muted" style="cursor:pointer;">Visual Exploration Graph (${steps.length} nodes shown)</summary>
+    <div style="overflow-x:auto;margin-top:8px;background:#040812;border:1px solid var(--border);border-radius:8px;padding:8px;">
+      <svg width="${w}" height="${h}" viewBox="0 0 ${w} ${h}" xmlns="http://www.w3.org/2000/svg">
+        ${edges}
+        <circle cx="${cxRoot}" cy="${cyRoot}" r="14" fill="#818cf8"/>
+        <text x="${cxRoot}" y="${cyRoot + 4}" fill="#06101d" font-size="9" font-weight="700" text-anchor="middle">HOST</text>
+        ${nodes}
+      </svg>
+    </div></details>`;
 }
 
 async function runRegressionForActive() {
