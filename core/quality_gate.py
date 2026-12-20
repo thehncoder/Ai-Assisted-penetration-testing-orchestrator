@@ -289,6 +289,14 @@ class QualityGateEngine:
                 if "=" not in body_sample:
                     rejection_reasons["unverified_cookie_finding"] = rejection_reasons.get("unverified_cookie_finding", 0) + 1
                     continue
+            elif finding.category == "CRLF_INJECTION":
+                if "x-vapt-crlf:" not in body_sample:
+                    rejection_reasons["unverified_crlf_injection"] = rejection_reasons.get("unverified_crlf_injection", 0) + 1
+                    continue
+            elif finding.category == "HOST_HEADER_INJECTION":
+                if "location:" not in body_sample or "vapt-host-check.invalid" not in body_sample:
+                    rejection_reasons["unverified_host_header_injection"] = rejection_reasons.get("unverified_host_header_injection", 0) + 1
+                    continue
 
             # 9. Deduplicate across agents by url + parameter + cwe
             dedup_key = f"{finding.affected_url}::{finding.affected_parameter}::{finding.cwe_id}"

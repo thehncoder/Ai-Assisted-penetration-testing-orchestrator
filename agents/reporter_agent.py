@@ -75,8 +75,10 @@ class ReporterAgent:
             posture = "SECURE / LOW RISK"
             narrative = "No critical or high-risk exploit vectors were discovered. Basic defense-in-depth hygiene should be maintained."
 
+        scan_profile = "SAFE / NORMAL" if scope.safe_mode else "DEEP / AGGRESSIVE"
         exec_overview = (
             f"Target System: {scope.target_url}\n"
+            f"Scan Profile: {scan_profile}\n"
             f"Overall Posture: {posture}\n"
             f"Mean CVSS Base Score: {mean_cvss}/10.0\n"
             f"Attack Surface Test Coverage: {coverage_rate}%\n"

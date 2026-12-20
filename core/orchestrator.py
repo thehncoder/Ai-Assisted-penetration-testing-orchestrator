@@ -66,9 +66,11 @@ class VAPTOrchestrator:
 
     async def run(self) -> AssessmentReport:
         start_time = time.time()
-        self._emit("SYSTEM", f"Initializing Autonomous VAPT Pipeline for {self.scope.target_url}", {
+        profile_label = "SAFE / NORMAL" if self.scope.safe_mode else "DEEP / AGGRESSIVE"
+        self._emit("SYSTEM", f"Initializing VAPT Pipeline [{profile_label}] for {self.scope.target_url}", {
             "target": self.scope.target_url,
-            "safe_mode": self.scope.safe_mode
+            "safe_mode": self.scope.safe_mode,
+            "scan_profile": "safe" if self.scope.safe_mode else "deep",
         })
 
         # =========================================================================

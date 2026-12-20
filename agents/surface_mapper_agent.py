@@ -16,6 +16,7 @@ from urllib.parse import parse_qs, urljoin, urlparse
 import httpx
 from bs4 import BeautifulSoup
 
+from core.config import get_scan_profile
 from core.evidence_vault import EvidenceVault
 from core.llm_brain import AIBrain
 from core.schemas import ServiceEndpoint, TargetScope
@@ -54,6 +55,48 @@ class SurfaceMapperAgent:
         "/upload",
         "/docs",
         "/openapi.json",
+    ]
+
+    DEEP_FUZZ_PATHS = [
+        "/api/v1",
+        "/api/v2",
+        "/api/v1/users",
+        "/api/v2/users",
+        "/api/v1/admin",
+        "/api/v1/search",
+        "/api/config",
+        "/api/status",
+        "/api/health",
+        "/api/metrics",
+        "/api/debug",
+        "/api/internal",
+        "/api/backup",
+        "/api/export",
+        "/api/import",
+        "/api/upload",
+        "/api/download",
+        "/api/settings",
+        "/api/keys",
+        "/api/secrets",
+        "/api/profile",
+        "/api/account",
+        "/api/invoices",
+        "/api/payments",
+        "/api/exec",
+        "/api/cmd",
+        "/api/lookup",
+        "/admin",
+        "/admin/users",
+        "/admin/logs",
+        "/admin/config",
+        "/internal",
+        "/metrics",
+        "/status",
+        "/health",
+        "/swagger",
+        "/redoc",
+        "/api-docs",
+        "/graphql/console",
     ]
 
     def __init__(
@@ -246,12 +289,14 @@ class SurfaceMapperAgent:
                 content_type=ep.content_type,
             )
 
-        max_depth = max(1, min(self.scope.max_depth or 3, 4))
-        max_crawl_urls = 50
+        profile = get_scan_profile(self.scope.safe_mode)
+        max_depth = max(1, min(self.scope.max_depth or 3, profile["max_depth_cap"]))
+        max_crawl_urls = profile["max_crawl_urls"]
+        max_js_bundles = profile["max_js_bundles"]
         visited_urls: Set[str] = set()
         js_urls_to_scan: Set[str] = set()
 
-        async with self.get_client(timeout=3.0) as client:
+        async with self.get_client(timeout=profile["probe_timeout"]) as client:
             base_url = self.scope.target_url.rstrip("/")
 
             # 0. Calibrate Soft-404 / Catch-all Baseline
@@ -332,7 +377,7 @@ class SurfaceMapperAgent:
                         for sc in soup.find_all("script"):
                             if sc.get("src"):
                                 src_url = urljoin(ep_url, sc["src"])
-                                if self._is_in_scope(src_url) and len(js_urls_to_scan) < 12:
+                                if self._is_in_scope(src_url) and len(js_urls_to_scan) < max_js_bundles:
                                     js_urls_to_scan.add(src_url)
                             elif sc.string:
                                 for route_url in self._extract_js_routes(base_url, sc.string):
@@ -372,6 +417,9 @@ class SurfaceMapperAgent:
                                 self._merge_endpoint(discovered_map, route_url, "GET", [])
 
             # 3. Fuzz common route patterns concurrently with soft-404 baseline protection
+            fuzz_paths = list(self.COMMON_FUZZ_PATHS)
+            if not self.scope.safe_mode:
+                fuzz_paths.extend(p for p in self.DEEP_FUZZ_PATHS if p not in fuzz_paths)
             fuzz_tasks = [
                 self._fuzz_path(
                     client,
@@ -380,7 +428,7 @@ class SurfaceMapperAgent:
                     spa_baseline_hash=spa_baseline_hash,
                     spa_baseline_len=spa_baseline_len,
                 )
-                for r in self.COMMON_FUZZ_PATHS
+                for r in fuzz_paths
             ]
             fuzz_results = await asyncio.gather(*fuzz_tasks, return_exceptions=True)
             for res in fuzz_results:

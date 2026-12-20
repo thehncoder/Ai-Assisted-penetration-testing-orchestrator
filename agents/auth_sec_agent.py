@@ -44,8 +44,13 @@ class AuthSecAgent(BaseAgent):
                         endpoint_responded = True
                     baseline_len = len(baseline_res.text.strip()) if baseline_res else 0
 
-                    # Probe adjacent IDs
-                    for test_id in ["1", "2", "100", "0", "999"]:
+                    # Probe adjacent IDs (wider range in deep mode)
+                    id_probes = (
+                        ["0", "1", "2", "3", "5", "10", "42", "100", "999", "1001"]
+                        if not self.scope.safe_mode
+                        else ["1", "2", "100", "0", "999"]
+                    )
+                    for test_id in id_probes:
                         probe_url = ep.url
                         probe_params = None
                         if "{" in probe_url or any(ch.isdigit() for ch in probe_url.split("/")):
@@ -138,6 +143,54 @@ if not user_record:
                     res = await self._send_request(client, ep.method, ep.url, headers={"Authorization": ""})
                     if res is not None:
                         endpoint_responded = True
+                    # Deep mode: HTTP verb-tampering bypass check if admin route blocks standard method
+                    if (
+                        not self.scope.safe_mode
+                        and res is not None
+                        and res.status_code in (401, 403, 405)
+                    ):
+                        for alt_method in ("POST", "HEAD"):
+                            if alt_method == ep.method.upper():
+                                continue
+                            alt_res = await self._send_request(client, alt_method, ep.url, headers={"Authorization": ""})
+                            if alt_res is not None and alt_res.status_code == 200:
+                                alt_lower = alt_res.text.lower()
+                                verb_admin_hits = ["jwt_signing_key", "admin_config", "admin_dashboard", '"api_keys"', '"is_admin": true', "admin panel", "system_env"]
+                                if alt_method == "HEAD" or any(k in alt_lower for k in verb_admin_hits):
+                                    evidence = self.record_finding_evidence(
+                                        method=alt_method,
+                                        url=ep.url,
+                                        status_code=alt_res.status_code,
+                                        payload=f"HTTP Verb Tampering ({ep.method} -> {alt_method})",
+                                        response_body=alt_res.text or f"HTTP 200 returned for {alt_method} {ep.url}",
+                                    )
+                                    cvss = CVSSEngine.get_template_metrics("auth")
+                                    findings.append(VulnerabilityFinding(
+                                        finding_id=f"VULN-VERB-{len(findings)+1:03d}",
+                                        title=f"HTTP Verb Tampering Auth Bypass ({alt_method}) on {ep.url}",
+                                        severity=cvss.severity,
+                                        category="BROKEN_ACCESS_CONTROL",
+                                        owasp_top10="A01:2021-Broken Access Control",
+                                        cwe_id="CWE-650",
+                                        affected_url=ep.url,
+                                        http_method=alt_method,
+                                        affected_parameter="HTTP Method",
+                                        cvss=cvss,
+                                        confidence=ConfidenceLevel.FIRM,
+                                        description=f"Endpoint denied {ep.method} with HTTP {res.status_code} but returned HTTP 200 for {alt_method}.",
+                                        plain_english_summary="The admin door blocks normal requests, but lets requests through when a different HTTP method is used.",
+                                        where_is_the_flaw=f"Access control middleware on '{ep.url}' checks only {ep.method}.",
+                                        how_attacker_exploits=f"1. Send `{ep.method} {ep.url}` -> {res.status_code}.\n2. Replay with `{alt_method} {ep.url}` -> 200.",
+                                        real_world_impact="Unauthorized access to protected administrative endpoints.",
+                                        reproduction_steps=[f"Compare {ep.method} vs {alt_method} {ep.url}"],
+                                        kali_manual_verification=f"curl -s -i -X {alt_method} '{ep.url}'",
+                                        evidence=evidence,
+                                        remediation_advice="Enforce authorization middleware uniformly across all HTTP methods and deny unexpected verbs.",
+                                        discovered_by_agent=self.name,
+                                        reasoning_mode="heuristic",
+                                        verified_by_gate=False,
+                                    ))
+                                    break
                     if res is not None and res.status_code == 200:
                         lower_txt = res.text.lower()
                         # Reject false positives:

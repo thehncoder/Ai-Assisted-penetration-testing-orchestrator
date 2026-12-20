@@ -11,6 +11,7 @@ from typing import List, Dict, Any, Optional
 from urllib.parse import urlencode, urlparse
 import httpx
 from agents.base_agent import BaseAgent
+from core.config import get_scan_profile
 from core.schemas import ServiceEndpoint, VulnerabilityFinding, ConfidenceLevel, TargetScope
 from core.evidence_vault import EvidenceVault
 from core.llm_brain import AIBrain
@@ -28,7 +29,8 @@ class WebVulnAgent(BaseAgent):
         transport: Optional[httpx.AsyncBaseTransport] = None
     ):
         super().__init__("WebVulnAgent", scope, vault, brain, transport=transport)
-        self.semaphore = asyncio.Semaphore(10)
+        self.profile = get_scan_profile(scope.safe_mode)
+        self.semaphore = asyncio.Semaphore(self.profile["semaphore_limit"])
 
     async def _test_sqli_probe(self, client: httpx.AsyncClient, ep: ServiceEndpoint, param: str, payload: str) -> Optional[VulnerabilityFinding]:
         async with self.semaphore:
@@ -573,16 +575,92 @@ diff -u /tmp/bsqli_true.txt /tmp/bsqli_false.txt""",
             )
         return None
 
+    async def _test_crlf_injection(self, client: httpx.AsyncClient, ep: ServiceEndpoint, param: str) -> Optional[VulnerabilityFinding]:
+        """Deep-mode CRLF Injection (CWE-113): checks actual injected response header, not body echo."""
+        async with self.semaphore:
+            payload = "vapt%0d%0aX-VAPT-CRLF:vapt_crlf_verified"
+            raw_url = f"{ep.url}?{param}={payload}"
+            res = await self._send_request(client, "GET", raw_url, timeout=self.profile["probe_timeout"], follow_redirects=False)
+            if res is None:
+                return None
+            if self.name not in ep.tested_by_agents:
+                ep.tested_by_agents.append(self.name)
+            injected_val = res.headers.get("x-vapt-crlf", "")
+            if injected_val.strip().lower() == "vapt_crlf_verified":
+                evidence = self.record_finding_evidence(
+                    method="GET",
+                    url=raw_url,
+                    status_code=res.status_code,
+                    payload=payload,
+                    response_body=f"HTTP {res.status_code}\nX-VAPT-CRLF: {injected_val}",
+                    response_headers={"x-vapt-crlf": injected_val},
+                )
+                cvss = CVSSEngine.create_metrics(av="N", ac="L", pr="N", ui="R", s="C", c="L", i="L", a="N")
+                return VulnerabilityFinding(
+                    finding_id=f"VULN-CRLF-{abs(hash(ep.url + param)) % 1000:03d}",
+                    title=f"CRLF Injection / HTTP Response Splitting in '{param}'",
+                    severity=cvss.severity,
+                    category="CRLF_INJECTION",
+                    owasp_top10="A03:2021-Injection",
+                    cwe_id="CWE-113",
+                    affected_url=ep.url,
+                    http_method="GET",
+                    affected_parameter=param,
+                    cvss=cvss,
+                    confidence=ConfidenceLevel.CERTAIN,
+                    description=f"CRLF sequence injected an arbitrary HTTP response header 'X-VAPT-CRLF: {injected_val}'.",
+                    plain_english_summary="User input can inject raw line breaks into HTTP headers, letting attackers plant fake cookies or poison caches.",
+                    where_is_the_flaw=f"Endpoint 'GET {ep.url}' parameter '{param}'.",
+                    how_attacker_exploits=f"1. Send `{raw_url}`.\n2. Confirm `X-VAPT-CRLF: {injected_val}` appears as an HTTP response header.",
+                    real_world_impact="Session fixation, cache poisoning, and header-based XSS.",
+                    reproduction_steps=[f"Request {raw_url} without following redirects", "Inspect response headers for X-VAPT-CRLF"],
+                    kali_manual_verification=f"curl -s -i '{raw_url}' | grep -i '^x-vapt-crlf:'",
+                    evidence=evidence,
+                    remediation_advice="Reject or strip CR (\\r) and LF (\\n) characters before placing input in HTTP headers.",
+                    remediation_code_sample="safe_val = user_val.replace('\\r', '').replace('\\n', '')",
+                    discovered_by_agent=self.name,
+                    reasoning_mode="heuristic",
+                    verified_by_gate=False,
+                )
+            return None
+
     async def execute(self, endpoints: List[ServiceEndpoint]) -> List[VulnerabilityFinding]:
         findings: List[VulnerabilityFinding] = []
         tasks = []
+        is_deep = not self.scope.safe_mode
+        max_params = self.profile["max_params"]
+        timeout = self.profile["probe_timeout"]
 
         redirect_param_names = {
             "redirect", "redirect_url", "redirect_uri", "next", "url", "return",
             "return_to", "returnurl", "dest", "destination", "goto", "continue", "target", "callback",
         }
 
-        async with self.get_client(timeout=4.0) as client:
+        sqli_payloads = ["' OR '1'='1", "admin' --", "1' UNION SELECT 1, 'vapt_sqli_probe_extract', 3 --"]
+        xss_payloads = ["<script>alert('VAPT_XSS_PROBE')</script>", "\"><img src=x onerror=alert(1)>"]
+        ssrf_payloads = ["http://169.254.169.254/latest/meta-data/"]
+        if is_deep:
+            sqli_payloads.extend([
+                '1" OR "1"="1',
+                "1) OR (1=1",
+                'admin") --',
+                "1 OR 1=1",
+                "1' UNION SELECT 1, 'vapt_sqli_probe_extract', 3, 4 --",
+            ])
+            xss_payloads.extend([
+                "'><script>alert('VAPT_XSS_PROBE')</script>",
+                "<svg/onload=alert('VAPT_XSS_PROBE')>",
+                "' onfocus=alert('VAPT_XSS_PROBE') autofocus='",
+            ])
+            ssrf_payloads.extend([
+                "http://metadata.google.internal/computeMetadata/v1/project/project-id",
+                "http://169.254.169.254/metadata/instance?api-version=2021-02-01",
+                "http://169.254.169.254/metadata/v1/",
+                "http://[::1]/",
+                "http://2130706433/",
+            ])
+
+        async with self.get_client(timeout=timeout) as client:
             for ep in endpoints:
                 if ep.surface_category == "STATIC":
                     continue
@@ -590,50 +668,98 @@ diff -u /tmp/bsqli_true.txt /tmp/bsqli_false.txt""",
                 if "graphql" in ep.url.lower():
                     tasks.append(self._test_graphql_introspection(client, ep))
 
-                sqli_payloads = ["' OR '1'='1", "admin' --", "1' UNION SELECT 1, 'vapt_sqli_probe_extract', 3 --"]
                 params_to_test = ep.parameters if ep.parameters else ["id", "q", "query", "user", "name"]
 
-                for p in params_to_test[:10]:
+                for p in params_to_test[:max_params]:
                     for payload in sqli_payloads:
                         tasks.append(self._test_sqli_probe(client, ep, p, payload))
                     tasks.append(self._test_blind_boolean_sqli(client, ep, p))
 
-                xss_payloads = ["<script>alert('VAPT_XSS_PROBE')</script>", "\"><img src=x onerror=alert(1)>"]
-                for p in params_to_test[:10]:
+                for p in params_to_test[:max_params]:
                     for payload in xss_payloads:
                         tasks.append(self._test_xss_probe(client, ep, p, payload))
 
-                # High-signal SSTI & OS Command Injection checks on dynamic/explicit parameters
-                for p in params_to_test[:6]:
+                # High-signal SSTI & OS Command Injection checks (wider in deep mode)
+                for p in params_to_test[: (max_params if is_deep else 6)]:
                     pl = p.lower()
-                    if ep.parameters or any(k in ep.url.lower() for k in ["render", "template", "preview", "echo", "greet"]):
-                        if pl in {"name", "template", "tpl", "msg", "message", "text", "content", "q", "render"}:
-                            tasks.append(self._test_ssti_probe(client, ep, p))
-                    if ep.parameters or any(k in ep.url.lower() for k in ["ping", "exec", "cmd", "host", "lookup", "dig", "nslookup", "run"]):
-                        if pl in {"host", "ip", "cmd", "command", "domain", "target", "q"}:
-                            tasks.append(self._test_command_injection_probe(client, ep, p))
+                    if is_deep or (
+                        (ep.parameters or any(k in ep.url.lower() for k in ["render", "template", "preview", "echo", "greet"]))
+                        and pl in {"name", "template", "tpl", "msg", "message", "text", "content", "q", "render"}
+                    ):
+                        tasks.append(self._test_ssti_probe(client, ep, p))
+                    if is_deep or (
+                        (ep.parameters or any(k in ep.url.lower() for k in ["ping", "exec", "cmd", "host", "lookup", "dig", "nslookup", "run"]))
+                        and pl in {"host", "ip", "cmd", "command", "domain", "target", "q"}
+                    ):
+                        tasks.append(self._test_command_injection_probe(client, ep, p))
 
-                # Open Redirect checks on redirect-named params or redirect-style routes
-                for p in params_to_test[:10]:
-                    if p.lower() in redirect_param_names or any(k in ep.url.lower() for k in ["redirect", "goto", "logout", "return"]):
-                        if p.lower() in redirect_param_names or "redirect" in ep.url.lower():
-                            tasks.append(self._test_open_redirect(client, ep, p))
+                # Open Redirect & deep CRLF checks
+                for p in params_to_test[:max_params]:
+                    if p.lower() in redirect_param_names or "redirect" in ep.url.lower():
+                        tasks.append(self._test_open_redirect(client, ep, p))
+                        if is_deep:
+                            tasks.append(self._test_crlf_injection(client, ep, p))
 
-                # SSRF check
-                if any(k in ep.url.lower() for k in ["fetch", "proxy", "image", "load"]) or "url" in ep.parameters:
-                    ssrf_payload = "http://169.254.169.254/latest/meta-data/"
-                    probe_params = {"url": ssrf_payload}
-                    res = await self._send_request(client, ep.method, ep.url, params=probe_params, timeout=3.0)
-                    if res is not None:
+                # Deep-mode HTTP header SQLi error checks
+                if is_deep:
+                    for hdr_name in ("User-Agent", "Referer", "X-Forwarded-For"):
+                        hdr_res = await self._send_request(
+                            client, ep.method, ep.url, headers={hdr_name: "' OR '1'='1"}, timeout=timeout
+                        )
+                        if hdr_res is not None:
+                            hdr_analysis = await self.brain.analyze_vulnerability_hypothesis_async(
+                                ep.url, hdr_name, "' OR '1'='1", hdr_res.status_code, hdr_res.text, "SQLI"
+                            )
+                            if hdr_analysis["is_vulnerable"]:
+                                evidence = self.record_finding_evidence(
+                                    method=ep.method,
+                                    url=ep.url,
+                                    status_code=hdr_res.status_code,
+                                    payload=f"{hdr_name}: ' OR '1'='1",
+                                    response_body=hdr_res.text,
+                                    headers={hdr_name: "' OR '1'='1"},
+                                )
+                                cvss = CVSSEngine.get_template_metrics("sqli")
+                                findings.append(VulnerabilityFinding(
+                                    finding_id=f"VULN-HSQLI-{abs(hash(ep.url + hdr_name)) % 1000:03d}",
+                                    title=f"SQL Injection via HTTP Header '{hdr_name}'",
+                                    severity=cvss.severity,
+                                    category="INJECTION",
+                                    owasp_top10="A03:2021-Injection",
+                                    cwe_id="CWE-89",
+                                    affected_url=ep.url,
+                                    http_method=ep.method,
+                                    affected_parameter=f"Header:{hdr_name}",
+                                    cvss=cvss,
+                                    confidence=ConfidenceLevel(hdr_analysis.get("confidence", "CERTAIN")),
+                                    description=f"Database error triggered via SQL metacharacter in HTTP header '{hdr_name}'.",
+                                    plain_english_summary="The application inserts an HTTP header straight into a database query without sanitization.",
+                                    where_is_the_flaw=f"Endpoint '{ep.method} {ep.url}' reading HTTP header '{hdr_name}'.",
+                                    how_attacker_exploits=f"1. Send request with `{hdr_name}: ' OR '1'='1`.\n2. Observe database error.",
+                                    real_world_impact="Mass data breach via second-order/header SQL injection.",
+                                    reproduction_steps=[f"Send {ep.method} {ep.url} with header {hdr_name}: ' OR '1'='1"],
+                                    kali_manual_verification=f"curl -s -i -X {ep.method} '{ep.url}' -H \"{hdr_name}: ' OR '1'='1\"",
+                                    evidence=evidence,
+                                    remediation_advice="Use parameterized queries for logged/processed HTTP headers.",
+                                    discovered_by_agent=self.name,
+                                    reasoning_mode=hdr_analysis.get("reasoning_mode", "heuristic"),
+                                    llm_provider=hdr_analysis.get("llm_provider"),
+                                    llm_model=hdr_analysis.get("llm_model"),
+                                    verified_by_gate=False,
+                                ))
+
+                # SSRF check (single AWS probe in safe mode; multi-cloud + loopback variants in deep mode)
+                if any(k in ep.url.lower() for k in ["fetch", "proxy", "image", "load"]) or "url" in ep.parameters or (is_deep and "target" in ep.parameters):
+                    for ssrf_payload in ssrf_payloads:
+                        probe_params = {"url": ssrf_payload}
+                        res = await self._send_request(client, ep.method, ep.url, params=probe_params, timeout=timeout)
+                        if res is None:
+                            continue
                         if self.name not in ep.tested_by_agents:
                             ep.tested_by_agents.append(self.name)
-                        # Reject WAF challenge pages or block pages
                         if any(k in res.text.lower() for k in ["just a moment...", "challenges.cloudflare.com", "cf-chl-widget", "attention required! | cloudflare"]):
                             continue
-
-                        # Reject false positives: unhydrated SPA catch-all shell is not cloud metadata
-                        is_spa_shell = any(k in res.text.lower() for k in ["create-react-app", "<div id=\"root\"", "<div id=\"app\"", "content=\"web site created"])
-                        if is_spa_shell:
+                        if any(k in res.text.lower() for k in ["create-react-app", '<div id="root"', '<div id="app"', 'content="web site created']):
                             continue
 
                         analysis = await self.brain.analyze_vulnerability_hypothesis_async(
@@ -666,19 +792,11 @@ diff -u /tmp/bsqli_true.txt /tmp/bsqli_false.txt""",
                                 how_attacker_exploits="1. Attacker sets the 'url' parameter to 'http://169.254.169.254/latest/meta-data/'.\n2. The server queries the internal AWS/GCP instance metadata endpoint on behalf of the attacker.\n3. The response contains temporary IAM admin credentials, secret keys, and internal network IP lists.",
                                 real_world_impact="Cloud Infrastructure Takeover: Exposure of cloud IAM keys, unauthorized access to private databases, and lateral movement across the entire virtual network.",
                                 reproduction_steps=[
-                                    f"Request endpoint specifying cloud metadata destination",
+                                    f"Request endpoint specifying cloud metadata destination ({ssrf_payload})",
                                     "Inspect response containing cloud IAM or instance credentials"
                                 ],
                                 kali_manual_verification=f"""# Step 1: In Kali Linux Terminal, probe cloud instance metadata endpoint:
-curl -v -s -i -X {ep.method} '{ep.url}?url=http://169.254.169.254/latest/meta-data/'
-
-# Step 2: Confirm response contains genuine cloud metadata tokens:
-# - AWS: "ami-id", "instance-id", "security-credentials"
-# - GCP: "computeMetadata/v1", "project-id"
-# - Azure: "vmId", "subscriptionId"
-
-# Step 3: Test internal loopback service access:
-curl -s -i -X {ep.method} '{ep.url}?url=http://127.0.0.1:6379' # Redis ping test""",
+curl -v -s -i -X {ep.method} '{ep.url}?{urlencode(probe_params)}'""",
                                 evidence=evidence,
                                 remediation_advice="Implement strict URL allowlisting, block private IP address spaces, and enforce IMDSv2 token authentication.",
                                 remediation_code_sample="""# Secure Implementation (IP Range Validation):
@@ -693,6 +811,7 @@ if ip.is_private or ip.is_loopback:
                                 verified_by_gate=False
                             ))
                             ep.tested_vectors.append("SSRF")
+                            break
 
             # Run all probe tasks concurrently
             probe_results = await asyncio.gather(*tasks, return_exceptions=True)

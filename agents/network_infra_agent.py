@@ -12,6 +12,7 @@ from urllib.parse import urlencode
 import httpx
 
 from agents.base_agent import BaseAgent
+from core.config import get_scan_profile
 from core.cvss_engine import CVSSEngine
 from core.evidence_vault import EvidenceVault
 from core.llm_brain import AIBrain
@@ -62,6 +63,69 @@ _SENSITIVE_FILES: List[Tuple[str, str, str, re.Pattern]] = [
     ),
 ]
 
+_DEEP_SENSITIVE_FILES: List[Tuple[str, str, str, re.Pattern]] = [
+    (
+        "/.env.local",
+        "Exposed Local Environment File (/.env.local)",
+        "CWE-538",
+        re.compile(r"(?m)^(DB_PASSWORD|SECRET_KEY|APP_KEY|DATABASE_URL|AWS_SECRET_ACCESS_KEY|OPENAI_API_KEY|JWT_SECRET)\s*=", re.IGNORECASE),
+    ),
+    (
+        "/.env.production",
+        "Exposed Production Environment File (/.env.production)",
+        "CWE-538",
+        re.compile(r"(?m)^(DB_PASSWORD|SECRET_KEY|APP_KEY|DATABASE_URL|AWS_SECRET_ACCESS_KEY|OPENAI_API_KEY|JWT_SECRET)\s*=", re.IGNORECASE),
+    ),
+    (
+        "/.env.backup",
+        "Exposed Backup Environment File (/.env.backup)",
+        "CWE-538",
+        re.compile(r"(?m)^(DB_PASSWORD|SECRET_KEY|APP_KEY|DATABASE_URL|AWS_SECRET_ACCESS_KEY|JWT_SECRET)\s*=", re.IGNORECASE),
+    ),
+    (
+        "/backup.sql",
+        "Exposed SQL Database Backup (/backup.sql)",
+        "CWE-530",
+        re.compile(r"(CREATE TABLE|INSERT INTO|PostgreSQL database dump|MySQL dump)", re.IGNORECASE),
+    ),
+    (
+        "/dump.sql",
+        "Exposed SQL Database Dump (/dump.sql)",
+        "CWE-530",
+        re.compile(r"(CREATE TABLE|INSERT INTO|PostgreSQL database dump|MySQL dump)", re.IGNORECASE),
+    ),
+    (
+        "/config.json",
+        "Exposed Configuration JSON (/config.json)",
+        "CWE-538",
+        re.compile(r'"(?:db_password|secret_key|api_key|database_url|jwt_secret)"\s*:', re.IGNORECASE),
+    ),
+    (
+        "/web.config",
+        "Exposed IIS Configuration (/web.config)",
+        "CWE-538",
+        re.compile(r"<configuration>.*<(system\.web|connectionStrings)", re.DOTALL | re.IGNORECASE),
+    ),
+    (
+        "/.htaccess",
+        "Exposed Apache Access Control File (/.htaccess)",
+        "CWE-538",
+        re.compile(r"(RewriteEngine|AuthUserFile|Require\s+all|Deny\s+from)", re.IGNORECASE),
+    ),
+    (
+        "/actuator/mappings",
+        "Exposed Spring Boot Route Mappings (/actuator/mappings)",
+        "CWE-215",
+        re.compile(r'"contexts"\s*:.*"dispatcherServlets"', re.DOTALL),
+    ),
+    (
+        "/server-info",
+        "Exposed Apache Server Info (/server-info)",
+        "CWE-200",
+        re.compile(r"Apache Server Information", re.IGNORECASE),
+    ),
+]
+
 _STACK_OR_SECRET_PATTERNS: List[Tuple[str, re.Pattern]] = [
     ("Python Traceback", re.compile(r"Traceback \(most recent call last\):")),
     ("AWS Access Key", re.compile(r"\bAKIA[0-9A-Z]{16}\b")),
@@ -88,7 +152,10 @@ class NetworkInfraAgent(BaseAgent):
         base_url = self.scope.target_url.rstrip("/")
         is_https = base_url.lower().startswith("https://")
 
-        async with self.get_client(timeout=5.0) as client:
+        is_deep = not self.scope.safe_mode
+        profile = get_scan_profile(self.scope.safe_mode)
+
+        async with self.get_client(timeout=profile["probe_timeout"]) as client:
             # Test 1: Global Security Headers & Cookie Flags on Base Target
             res = await self._send_request(client, "GET", base_url)
             if res is not None:
@@ -292,13 +359,16 @@ class NetworkInfraAgent(BaseAgent):
                     verified_by_gate=False,
                 ))
 
-            # Test 2c: Exposed Sensitive Files & Dotfiles
-            for path, title, cwe_id, pattern in _SENSITIVE_FILES:
+            # Test 2c: Exposed Sensitive Files & Dotfiles (expanded wordlist in deep mode)
+            sensitive_file_checks = list(_SENSITIVE_FILES)
+            if is_deep:
+                sensitive_file_checks.extend(_DEEP_SENSITIVE_FILES)
+            for path, title, cwe_id, pattern in sensitive_file_checks:
                 file_url = f"{base_url}{path}"
-                f_res = await self._send_request(client, "GET", file_url, timeout=3.0, follow_redirects=False)
+                f_res = await self._send_request(client, "GET", file_url, timeout=profile["probe_timeout"], follow_redirects=False)
                 if f_res is None or f_res.status_code != 200:
                     continue
-                if "<!doctype html" in f_res.text.lower() and path in ("/.env", "/.git/HEAD", "/.git/config", "/actuator/env", "/debug/vars"):
+                if "<!doctype html" in f_res.text.lower() and path not in ("/phpinfo.php", "/server-status", "/server-info"):
                     continue
                 if any(w in f_res.text.lower() for w in ["just a moment...", "challenges.cloudflare.com", "cf-chl-widget"]):
                     continue
@@ -337,6 +407,56 @@ class NetworkInfraAgent(BaseAgent):
                         reasoning_mode="heuristic",
                         verified_by_gate=False,
                     ))
+
+            # Test 2d (Deep Mode): X-Forwarded-Host / Host Header Redirect Poisoning (CWE-644)
+            if is_deep:
+                evil_host = "vapt-host-check.invalid"
+                host_res = await self._send_request(
+                    client,
+                    "GET",
+                    base_url,
+                    headers={"X-Forwarded-Host": evil_host},
+                    timeout=profile["probe_timeout"],
+                    follow_redirects=False,
+                )
+                if host_res is not None:
+                    loc = host_res.headers.get("location", "")
+                    if evil_host in loc.lower():
+                        evidence = self.record_finding_evidence(
+                            method="GET",
+                            url=base_url,
+                            status_code=host_res.status_code,
+                            payload=f"X-Forwarded-Host: {evil_host}",
+                            response_body=f"HTTP {host_res.status_code}\nLocation: {loc}",
+                            headers={"X-Forwarded-Host": evil_host},
+                            response_headers={"location": loc},
+                        )
+                        cvss = CVSSEngine.create_metrics(av="N", ac="H", pr="N", ui="R", s="C", c="L", i="L", a="N")
+                        findings.append(VulnerabilityFinding(
+                            finding_id=f"VULN-HOST-{len(findings)+1:03d}",
+                            title="Host Header / X-Forwarded-Host Redirect Poisoning",
+                            severity=cvss.severity,
+                            category="HOST_HEADER_INJECTION",
+                            owasp_top10="A05:2021-Security Misconfiguration",
+                            cwe_id="CWE-644",
+                            affected_url=base_url,
+                            http_method="GET",
+                            affected_parameter="X-Forwarded-Host",
+                            cvss=cvss,
+                            confidence=ConfidenceLevel.CERTAIN,
+                            description=f"Server used untrusted X-Forwarded-Host '{evil_host}' directly in redirect Location: {loc}.",
+                            plain_english_summary="An attacker can spoof the incoming host header to poison password-reset links or redirect URLs.",
+                            where_is_the_flaw=f"Host/proxy header handling on '{base_url}'.",
+                            how_attacker_exploits=f"1. Send GET with `X-Forwarded-Host: {evil_host}`.\n2. Confirm redirect Location reflects attacker host.",
+                            real_world_impact="Password-reset poisoning and web cache poisoning.",
+                            reproduction_steps=[f"GET {base_url} with X-Forwarded-Host: {evil_host}"],
+                            kali_manual_verification=f"curl -s -I '{base_url}' -H 'X-Forwarded-Host: {evil_host}' | grep -i '^location:'",
+                            evidence=evidence,
+                            remediation_advice="Ignore untrusted X-Forwarded-Host headers and validate Host against a strict server-side allowlist.",
+                            discovered_by_agent=self.name,
+                            reasoning_mode="heuristic",
+                            verified_by_gate=False,
+                        ))
 
             # Test 3: Path Traversal / Arbitrary File Read + Stack Trace / Secret Leak Scan
             for ep in endpoints:
@@ -392,8 +512,14 @@ class NetworkInfraAgent(BaseAgent):
                     "..%2f..%2f..%2f..%2fetc%2fpasswd",
                     "..\\..\\..\\..\\windows\\win.ini",
                 ]
+                if is_deep:
+                    traversal_payloads.extend([
+                        "....//....//....//etc/passwd",
+                        "..%252f..%252f..%252fetc%252fpasswd",
+                        "/etc/passwd",
+                    ])
 
-                for p in traversal_params[:10]:
+                for p in traversal_params[: profile["max_params"]]:
                     for payload in traversal_payloads:
                         probe_params = {p: payload}
                         res = await self._send_request(client, ep.method, ep.url, params=probe_params)

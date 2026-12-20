@@ -125,6 +125,7 @@ def create_dashboard_app(reports_dir: Optional[Path] = None) -> FastAPI:
                 "generated_at": data.get("generated_at"),
                 "target_url": (data.get("target") or {}).get("target_url", "unknown"),
                 "summary": data.get("summary"),
+                "scan_profile": "safe" if (data.get("target") or {}).get("safe_mode", True) else "deep",
                 "reasoning_mode": ai_sum.get("active_mode", "heuristic"),
                 "provider": ai_sum.get("configured_provider", "heuristic"),
                 "redactions_applied": ai_sum.get("redactions_applied", 0),
@@ -323,7 +324,8 @@ _DASHBOARD_HTML = r"""<!DOCTYPE html>
     margin-bottom: 18px;
   }
   .card h2 { font-size: 16px; color: #fff; margin-bottom: 12px; }
-  table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  .table-wrap { width: 100%; overflow-x: auto; }
+  table { width: 100%; border-collapse: collapse; font-size: 13px; min-width: 680px; }
   th, td { text-align: left; padding: 10px 10px; border-bottom: 1px solid var(--border); }
   th { color: var(--muted); font-weight: 600; font-size: 12px; text-transform: uppercase; letter-spacing: 0.4px; }
   tr:hover td { background: rgba(255,255,255,0.02); }
@@ -443,11 +445,13 @@ _DASHBOARD_HTML = r"""<!DOCTYPE html>
 
       <div class="card">
         <h2>Saved Assessment Reports</h2>
+        <div class="table-wrap">
         <table>
           <thead>
             <tr>
               <th>Report ID</th>
               <th>Target</th>
+              <th>Profile</th>
               <th>Findings</th>
               <th>Mean CVSS</th>
               <th>Coverage</th>
@@ -455,8 +459,9 @@ _DASHBOARD_HTML = r"""<!DOCTYPE html>
               <th>Actions</th>
             </tr>
           </thead>
-          <tbody id="reports-tbody"><tr><td colspan="7" class="muted">Loading…</td></tr></tbody>
+          <tbody id="reports-tbody"><tr><td colspan="8" class="muted">Loading…</td></tr></tbody>
         </table>
+        </div>
       </div>
     </section>
 
@@ -475,6 +480,16 @@ _DASHBOARD_HTML = r"""<!DOCTYPE html>
             <input type="checkbox" id="use-mock" checked onchange="toggleTargetInput()" />
             Use built-in safe mock testbed (<code>mock_target.app</code>)
           </label>
+        </div>
+        <div style="margin-bottom:12px; display:flex; gap:10px; flex-wrap:wrap; align-items:center;">
+          <label style="font-size:13px; color:var(--muted);">Scan Profile:</label>
+          <select id="scan-profile" onchange="updateProfileNote()" style="background:#060b16; border:1px solid var(--border); color:var(--text); padding:7px 12px; border-radius:8px; font-size:13px;">
+            <option value="safe" selected>Safe / Normal (light baseline, 50 URL crawl, 10 params)</option>
+            <option value="deep">Deep / Aggressive (150 URLs, 40 JS bundles, 25 params, CRLF, Host Header, Verb Tampering, multi-cloud SSRF, extra dotfiles/backups)</option>
+          </select>
+        </div>
+        <div id="deep-warning" class="hidden" style="margin-bottom:12px; padding:10px 12px; border-radius:8px; background:rgba(249,115,22,0.12); border:1px solid rgba(249,115,22,0.4); color:#fdba74; font-size:12px;">
+          <strong>Deep / Aggressive Mode enabled:</strong> Sends high-coverage multi-vector probes (still non-destructive — no DoS, deletion, or brute force). Only run against systems you own or have explicit written authorization to test.
         </div>
         <div class="form-row">
           <input type="text" id="target-url" value="http://127.0.0.1:8877" disabled placeholder="https://authorized-target.example.com" />
@@ -545,6 +560,11 @@ function toggleTargetInput() {
   document.getElementById("target-url").disabled = document.getElementById("use-mock").checked;
 }
 
+function updateProfileNote() {
+  const isDeep = document.getElementById("scan-profile").value === "deep";
+  document.getElementById("deep-warning").classList.toggle("hidden", !isDeep);
+}
+
 async function loadHealth() {
   const res = await fetch("/api/health");
   const d = await res.json();
@@ -581,14 +601,17 @@ async function loadReports() {
 
   const tbody = document.getElementById("reports-tbody");
   if (!reports.length) {
-    tbody.innerHTML = '<tr><td colspan="7" class="muted">No saved reports yet. Launch a scan to generate one.</td></tr>';
+    tbody.innerHTML = '<tr><td colspan="8" class="muted">No saved reports yet. Launch a scan to generate one.</td></tr>';
     return;
   }
   tbody.innerHTML = reports.map(r => {
     const s = r.summary || {};
+    const prof = (r.scan_profile || "safe").toUpperCase();
+    const profCls = prof === "DEEP" ? "b-HIGH" : "b-INFO";
     return `<tr>
       <td><code>${esc(r.report_id)}</code></td>
       <td>${esc(r.target_url)}</td>
+      <td><span class="badge ${profCls}">${esc(prof)}</span></td>
       <td><span class="badge b-CRITICAL">${s.critical_count||0}C</span> <span class="badge b-HIGH">${s.high_count||0}H</span> <span class="badge b-MEDIUM">${s.medium_count||0}M</span></td>
       <td>${esc(s.mean_cvss ?? 0)}</td>
       <td>${esc(s.coverage_rate ?? 0)}%</td>
@@ -655,10 +678,11 @@ async function startScan() {
   btn.disabled = true;
   const useMock = document.getElementById("use-mock").checked;
   const targetUrl = document.getElementById("target-url").value.trim();
+  const isDeep = document.getElementById("scan-profile").value === "deep";
   const res = await fetch("/api/scan", {
     method: "POST",
     headers: {"Content-Type": "application/json"},
-    body: JSON.stringify({use_mock_target: useMock, target_url: targetUrl, safe_mode: true, concurrency: 5})
+    body: JSON.stringify({use_mock_target: useMock, target_url: targetUrl, safe_mode: !isDeep, concurrency: isDeep ? 12 : 5})
   });
   const d = await res.json();
   if (!res.ok) {

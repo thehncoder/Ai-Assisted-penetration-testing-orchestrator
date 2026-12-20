@@ -102,6 +102,7 @@ async def run_pipeline(target_url: str, safe_mode: bool = True, concurrency: int
     summary_rows = [
         ["Report ID", report.report_id],
         ["Target URL", report.target.target_url],
+        ["Scan Profile", colored("SAFE / NORMAL" if report.target.safe_mode else "DEEP / AGGRESSIVE", "green" if report.target.safe_mode else "yellow", attrs=["bold"])],
         ["Surface Coverage Rate", f"{report.summary.coverage_rate}%"],
         ["Average CVSS Base Score", f"{report.summary.mean_cvss} / 10.0"],
         ["Total Verified Findings", report.summary.total_findings],
@@ -207,11 +208,14 @@ def print_help_manual():
     print("\n" + colored("=" * 72, "cyan"), flush=True)
     print(colored("  📖 AI-ASSISTED VAPT ORCHESTRATOR - USER GUIDE & MANUAL", "white", attrs=["bold"]), flush=True)
     print(colored("=" * 72, "cyan") + "\n", flush=True)
-    print(colored("1. SAFE MODE VS DEEP / INTENSIVE MODE:", "yellow", attrs=["bold"]), flush=True)
-    print("   • Safe Mode (Recommended - Press 1): Non-destructive probes only. Safe for", flush=True)
-    print("     production systems, APIs, and personal websites. Avoids database mutation.", flush=True)
-    print("   • Deep / Intensive Mode (Press 2): Executes full recursive fuzzing across all", flush=True)
-    print("     input parameters with extended payload sets. Use on staging or authorized test environments.\n", flush=True)
+    print(colored("1. SAFE MODE VS DEEP / AGGRESSIVE MODE:", "yellow", attrs=["bold"]), flush=True)
+    print("   • Safe / Normal (Press 1): Baseline non-destructive scan (50 URL crawl, 12 JS", flush=True)
+    print("     bundles, up to 10 params, core headers/SQLi/XSS/SSRF/IDOR/dotfiles/AI checks).", flush=True)
+    print("   • Deep / Aggressive (Press 2 or --unsafe): Expanded authorized audit (150 URLs,", flush=True)
+    print("     40 JS bundles, 25 params, +39 extra route probes, multi-cloud SSRF, header", flush=True)
+    print("     SQLi, CRLF injection, Host-header poisoning, HTTP verb tampering, extra backup/", flush=True)
+    print("     dotfile checks, double-encoded traversal, delimiter-escape LLM01, wider IDOR).", flush=True)
+    print("     Still non-destructive (no DoS, deletion, or brute force).\n", flush=True)
     
     print(colored("2. THE 5-WAVE AUTONOMOUS PIPELINE:", "yellow", attrs=["bold"]), flush=True)
     print("   • Wave 1: Host, port, WAF, and stack reconnaissance.", flush=True)

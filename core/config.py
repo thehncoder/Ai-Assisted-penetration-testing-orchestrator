@@ -29,3 +29,31 @@ DEFAULT_LLM_BASE_URLS = {
     "anthropic": "https://api.anthropic.com",
     "gemini": "https://generativelanguage.googleapis.com",
 }
+
+# Scan Profile Settings (safe_mode=True -> "safe", safe_mode=False -> "deep")
+SCAN_PROFILES = {
+    "safe": {
+        "name": "safe",
+        "label": "Safe / Normal",
+        "max_crawl_urls": 50,
+        "max_js_bundles": 12,
+        "max_params": 10,
+        "semaphore_limit": 10,
+        "probe_timeout": 3.0,
+        "max_depth_cap": 4,
+    },
+    "deep": {
+        "name": "deep",
+        "label": "Deep / Aggressive",
+        "max_crawl_urls": 150,
+        "max_js_bundles": 40,
+        "max_params": 25,
+        "semaphore_limit": 20,
+        "probe_timeout": 5.0,
+        "max_depth_cap": 6,
+    },
+}
+
+
+def get_scan_profile(safe_mode: bool) -> dict:
+    return dict(SCAN_PROFILES["safe" if safe_mode else "deep"])

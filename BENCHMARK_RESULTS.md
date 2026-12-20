@@ -2,7 +2,7 @@
 
 **AI-Assisted Penetration Testing Orchestrator**  
 **Author**: Harshit Nigam  
-**Last Verified Suite**: `52/52` pytest tests passing (verified locally & on GitHub Actions CI across `ubuntu-latest` and `windows-latest`)
+**Last Verified Suite**: `54/54` pytest tests passing (including Safe vs. Deep/Aggressive differential tests)
 
 > [!IMPORTANT]
 > **Real-World Accuracy Status**: **Not yet measured on external live production targets or third-party bug-bounty benchmarks.**  
