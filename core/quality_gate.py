@@ -297,6 +297,26 @@ class QualityGateEngine:
                 if "location:" not in body_sample or "vapt-host-check.invalid" not in body_sample:
                     rejection_reasons["unverified_host_header_injection"] = rejection_reasons.get("unverified_host_header_injection", 0) + 1
                     continue
+            elif finding.category == "CACHE_CONTROL":
+                if "cache-control:" not in body_sample or "no-store" in body_sample.split("\n", 1)[0]:
+                    rejection_reasons["unverified_cache_control"] = rejection_reasons.get("unverified_cache_control", 0) + 1
+                    continue
+            elif finding.category == "OIDC_MISCONFIG":
+                if '"issuer"' not in body_sample:
+                    rejection_reasons["unverified_oidc_misconfig"] = rejection_reasons.get("unverified_oidc_misconfig", 0) + 1
+                    continue
+            elif finding.category == "SOURCE_MAP":
+                if '"mappings"' not in body_sample or '"sources"' not in body_sample:
+                    rejection_reasons["unverified_source_map"] = rejection_reasons.get("unverified_source_map", 0) + 1
+                    continue
+            elif finding.category == "GRAPHQL_SUGGESTION":
+                if "did you mean" not in body_sample:
+                    rejection_reasons["unverified_graphql_suggestion"] = rejection_reasons.get("unverified_graphql_suggestion", 0) + 1
+                    continue
+            elif finding.category == "VERSION_DISCLOSURE":
+                if not re.search(r"[a-z0-9._\-]+/\d+\.\d+", body_sample):
+                    rejection_reasons["unverified_version_disclosure"] = rejection_reasons.get("unverified_version_disclosure", 0) + 1
+                    continue
 
             # 9. Deduplicate across agents by url + parameter + cwe
             dedup_key = f"{finding.affected_url}::{finding.affected_parameter}::{finding.cwe_id}"

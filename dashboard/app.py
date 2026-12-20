@@ -152,6 +152,27 @@ def create_dashboard_app(reports_dir: Optional[Path] = None) -> FastAPI:
             "synthetic_corpus_benchmark": corpus_rep,
         }
 
+    @app.get("/api/ledger")
+    def get_ledger_scans():
+        from core.persistence import AuditLedger
+        db_path = active_reports_dir / "vapt_ledger.sqlite3"
+        if not db_path.is_file():
+            return {"ledger_exists": False, "scans": []}
+        ledger = AuditLedger(str(db_path))
+        return {"ledger_exists": True, "scans": ledger.list_scans(limit=50)}
+
+    @app.get("/api/ledger/verify/{report_id}/{finding_id}")
+    def verify_ledger_hash(report_id: str, finding_id: str, proof_hash: str = ""):
+        from core.persistence import AuditLedger
+        db_path = active_reports_dir / "vapt_ledger.sqlite3"
+        if not db_path.is_file():
+            return {"verified": False, "reason": "No SQLite ledger found (run an Intensive scan first)."}
+        if not proof_hash or len(proof_hash) != 64:
+            return {"verified": False, "reason": "Invalid or missing 64-char SHA-256 proof_hash."}
+        ledger = AuditLedger(str(db_path))
+        ok = ledger.verify_offline_proof_hash(report_id, finding_id, proof_hash)
+        return {"verified": ok, "report_id": report_id, "finding_id": finding_id}
+
     @app.post("/api/scan")
     async def launch_scan(req: ScanRequest):
         job_id = f"SCAN-{uuid.uuid4().hex[:8].upper()}"
@@ -655,12 +676,19 @@ async function inspectReport(filename) {
       ${esc(ex.planner_rounds_executed ?? 0)} rounds •
       ${esc(ex.follow_up_steps_spawned ?? 0)} clue-driven follow-ups •
       Requests used: <strong>${esc(ex.governor?.requests_sent ?? "—")}/${esc(ex.governor?.max_requests_budget ?? "∞")}</strong>
-    </div>` : ""}
+    </div>
+    ${(ex.exploration_steps || []).length ? `<details style="margin-top:10px;"><summary class="muted" style="cursor:pointer;">View Autonomous Planner Timeline (${ex.exploration_steps.length} steps)</summary>
+      <div class="table-wrap" style="margin-top:8px;"><table><thead><tr><th>Step</th><th>Round</th><th>Agent</th><th>Intent</th><th>Reason</th><th>Outcome</th></tr></thead><tbody>
+      ${ex.exploration_steps.map(s => `<tr><td><code>${esc(s.step_id)}</code></td><td>${esc(s.round)}</td><td><code>${esc(s.agent)}</code></td><td><code>${esc(s.intent)}</code></td><td>${esc(s.reason)}</td><td>${esc(s.outcome)}</td></tr>`).join("")}
+      </tbody></table></div></details>` : ""}` : ""}
   `;
 
   const findings = r.findings || [];
+  const repId = r.report_id || "";
   document.getElementById("detail-findings").innerHTML = findings.length ? findings.map(f => {
     const ev = f.evidence || {};
+    const fId = f.finding_id || "";
+    const pHash = ev.proof_hash || "";
     return `<div class="finding-card">
       <div style="display:flex; justify-content:space-between; gap:8px; flex-wrap:wrap; align-items:center;">
         <div><span class="badge b-${esc(f.severity)}">${esc(f.severity)}</span> <strong>${esc(f.title)}</strong></div>
@@ -669,13 +697,22 @@ async function inspectReport(filename) {
       <div class="muted" style="margin-top:6px;">${esc(f.http_method)} <code>${esc(f.affected_url)}</code> (param: <code>${esc(f.affected_parameter || "—")}</code>)</div>
       <p style="font-size:13px; margin-top:8px;">${esc(f.plain_english_summary || f.description)}</p>
       <div class="muted" style="margin-top:8px;">
-        Proof SHA-256: <code>${esc(ev.proof_hash || "—")}</code><br/>
+        Proof SHA-256: <code>${esc(pHash || "—")}</code>
+        ${pHash ? ` <button class="btn-ghost" onclick="verifyLedger('${esc(repId)}','${esc(fId)}','${esc(pHash)}',this)">Verify in Ledger</button>` : ""}<br/>
         Full Response Body SHA-256 (${esc(ev.response_body_length ?? 0)} chars${ev.response_body_truncated ? ", preview truncated" : ""}): <code>${esc(ev.response_body_sha256 || "legacy")}</code>
       </div>
       ${ev.curl_reproduction ? `<pre>${esc(ev.curl_reproduction)}</pre>` : ""}
       ${f.kali_manual_verification ? `<details style="margin-top:8px;"><summary class="muted" style="cursor:pointer;">Kali Linux Manual Verification</summary><pre>${esc(f.kali_manual_verification)}</pre></details>` : ""}
     </div>`;
   }).join("") : '<div class="card muted">No verified findings in this report.</div>';
+}
+
+async function verifyLedger(reportId, findingId, proofHash, btn) {
+  btn.textContent = "Checking…";
+  const res = await fetch(`/api/ledger/verify/${encodeURIComponent(reportId)}/${encodeURIComponent(findingId)}?proof_hash=${encodeURIComponent(proofHash)}`);
+  const d = await res.json();
+  btn.textContent = d.verified ? "Ledger Match" : "Not in Ledger";
+  btn.style.color = d.verified ? "#4ade80" : "#facc15";
 }
 
 async function runRegressionForActive() {

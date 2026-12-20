@@ -23,6 +23,7 @@ from core.exploration_graph import DualExplorationGraph
 from core.governor import RequestGovernor
 from core.llm_brain import AIBrain
 from core.persistence import AuditLedger
+from core.planner import AutonomousPlanner
 from core.quality_gate import QualityGateEngine
 from core.threat_model import ThreatModelingEngine
 from agents.recon_agent import ReconAgent
@@ -31,6 +32,8 @@ from agents.web_vuln_agent import WebVulnAgent
 from agents.auth_sec_agent import AuthSecAgent
 from agents.network_infra_agent import NetworkInfraAgent
 from agents.ai_sec_agent import AISecurityAgent
+from agents.autonomous_recon import AutonomousReconHarvester
+from agents.autonomous_verifier import AutonomousVerifierAgent
 from agents.reporter_agent import ReporterAgent
 
 
@@ -201,57 +204,88 @@ class VAPTOrchestrator:
             elif isinstance(res, Exception):
                 self._emit("WARN", f"Agent encountered execution exception: {str(res)}", {})
 
-        # Intensive (3rd Mode): Closed-loop adaptive follow-up rounds driven by discovered clues
+        # Intensive (3rd Mode): Autonomous Recon Harvesting + Closed-Loop Priority Planner
         if self.exploration_graph is not None and self.profile["max_planner_rounds"] > 1:
-            seen_followup_targets = set()
+            harvester = AutonomousReconHarvester(
+                self.scope, self.vault, self.brain, transport=self.transport, governor=self.governor
+            )
+            verifier = AutonomousVerifierAgent(
+                self.scope, self.vault, self.brain, transport=self.transport, governor=self.governor
+            )
+            planner = AutonomousPlanner(max_rounds=self.profile["max_planner_rounds"])
+            planner.mark_endpoints_tested(self.mapped_endpoints)
+
+            self._emit("HARVEST", "Harvesting robots.txt, sitemap.xml, OIDC discovery, actuator mappings, and JS source maps...", {})
+            newly_discovered, harvest_findings = await harvester.harvest(self.mapped_endpoints)
+            self.raw_findings.extend(harvest_findings)
+            for nep in newly_discovered:
+                self.mapped_endpoints.append(nep)
+                self.exploration_graph.upsert_asset(
+                    node_id=f"ep:{nep.method}:{nep.url}",
+                    asset_type="endpoint",
+                    label=f"{nep.method} {nep.url}",
+                    metadata={"category": nep.surface_category, "source": "autonomous_harvester"},
+                )
+            self.exploration_graph.record_step(
+                round_num=1,
+                agent="AutonomousReconHarvester",
+                intent="harvest_hidden_manifests_and_routes",
+                target_asset_id=f"host:{self.recon_data.target_domain}",
+                reason="Mine robots.txt, sitemap.xml, OIDC, actuator/mappings, and JS source maps",
+                outcome=f"{len(newly_discovered)} new endpoint(s), {len(harvest_findings)} finding(s)",
+                parent_step_id=root_step_id,
+                findings_count=len(harvest_findings),
+                evidence_hashes=[f.evidence.proof_hash for f in harvest_findings if f.evidence],
+            )
+
+            agent_registry = {
+                "WebVulnAgent": web_agent,
+                "AuthSecAgent": auth_agent,
+                "NetworkInfraAgent": net_agent,
+                "AISecurityAgent": ai_agent,
+                "AutonomousVerifierAgent": verifier,
+            }
+
+            pending_new_eps = newly_discovered
             for r_num in range(2, self.profile["max_planner_rounds"] + 1):
                 if self.governor and self.governor.summary()["budget_exhausted"]:
-                    self._emit("GOVERNOR", "Request budget reached; halting closed-loop follow-up rounds.", self.governor.summary())
+                    self._emit("GOVERNOR", "Request budget reached; halting closed-loop planner.", self.governor.summary())
                     break
 
-                followup_auth = [
-                    ep for ep in self.mapped_endpoints
-                    if (ep.auth_required or ep.surface_category in ("AUTH", "ADMIN"))
-                    and f"auth:{ep.url}" not in seen_followup_targets
-                ]
-                followup_inject = [
-                    ep for ep in self.mapped_endpoints
-                    if any(f.affected_url == ep.url and f.category in ("INJECTION", "INFO_DISCLOSURE", "SENSITIVE_FILE") for f in self.raw_findings)
-                    and f"inj:{ep.url}" not in seen_followup_targets
-                ]
-
-                round_tasks = []
-                round_meta = []
-                if followup_auth:
-                    for ep in followup_auth:
-                        seen_followup_targets.add(f"auth:{ep.url}")
-                    round_tasks.append(auth_agent.execute(followup_auth))
-                    round_meta.append(("AuthSecAgent", "clue_driven_auth_escalation", f"{len(followup_auth)} auth/admin/403 endpoints"))
-                if followup_inject:
-                    for ep in followup_inject:
-                        seen_followup_targets.add(f"inj:{ep.url}")
-                    round_tasks.append(web_agent.execute(followup_inject))
-                    round_meta.append(("WebVulnAgent", "clue_driven_injection_deepen", f"{len(followup_inject)} error/injection-clue endpoints"))
-
-                if not round_tasks:
+                intents = planner.plan_next_intents(
+                    round_num=r_num,
+                    mapped_endpoints=self.mapped_endpoints,
+                    raw_findings=self.raw_findings,
+                    newly_discovered_endpoints=pending_new_eps,
+                    root_step_id=root_step_id,
+                )
+                pending_new_eps = []
+                if not intents:
+                    self._emit("PLANNER", f"Round {r_num}: Converged (0 new intents).", {})
                     break
 
-                self._emit("PLANNER", f"Round {r_num}: Dispatching {len(round_tasks)} clue-driven follow-up intent(s)...", {})
-                follow_res = await asyncio.gather(*round_tasks, return_exceptions=True)
-                for (ag_name, intent_name, reason_txt), res in zip(round_meta, follow_res):
+                self._emit("PLANNER", f"Round {r_num}: Dispatching {len(intents)} prioritized intent(s)...", {})
+                round_res = await asyncio.gather(
+                    *(agent_registry[it.agent].execute(it.endpoints) for it in intents),
+                    return_exceptions=True,
+                )
+                for intent, res in zip(intents, round_res):
+                    planner.mark_endpoints_tested(intent.endpoints)
                     if isinstance(res, list):
                         self.raw_findings.extend(res)
                         self.exploration_graph.record_step(
                             round_num=r_num,
-                            agent=ag_name,
-                            intent=intent_name,
+                            agent=intent.agent,
+                            intent=intent.intent_type,
                             target_asset_id=f"host:{self.recon_data.target_domain}",
-                            reason=reason_txt,
-                            outcome=f"{len(res)} follow-up candidate(s)",
-                            parent_step_id=root_step_id,
+                            reason=f"[P{intent.priority}] {intent.reason}",
+                            outcome=f"{len(res)} candidate(s)",
+                            parent_step_id=intent.parent_step_id,
                             findings_count=len(res),
                             evidence_hashes=[f.evidence.proof_hash for f in res if f.evidence],
                         )
+                    elif isinstance(res, Exception):
+                        self._emit("WARN", f"Planner intent '{intent.intent_type}' failed: {res}", {})
 
         self._emit("WAVE 3", f"Specialist testing complete. {len(self.raw_findings)} raw findings harvested.", {
             "raw_findings_count": len(self.raw_findings)
