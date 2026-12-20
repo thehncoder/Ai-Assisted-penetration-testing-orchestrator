@@ -48,4 +48,5 @@ Thumbs.db
 # Temporary report markers and runtime generated reports
 reports/.latest_html.txt
 reports/vapt_report_*
+reports/regression_audit_*
 !reports/.gitkeep
