@@ -16,9 +16,13 @@ from core.schemas import (
     AssessmentReport,
     QualityGateStatus
 )
-from core.config import DEFAULT_MIN_COVERAGE_THRESHOLD
+from pathlib import Path
+from core.config import DEFAULT_MIN_COVERAGE_THRESHOLD, get_scan_profile
 from core.evidence_vault import EvidenceVault
+from core.exploration_graph import DualExplorationGraph
+from core.governor import RequestGovernor
 from core.llm_brain import AIBrain
+from core.persistence import AuditLedger
 from core.quality_gate import QualityGateEngine
 from core.threat_model import ThreatModelingEngine
 from agents.recon_agent import ReconAgent
@@ -51,6 +55,22 @@ class VAPTOrchestrator:
         self.threat_modeling_engine = ThreatModelingEngine()
         self.report_output_dir = report_output_dir
 
+        self.profile = get_scan_profile(scope.safe_mode, scope.scan_mode)
+        self.governor: Optional[RequestGovernor] = None
+        if self.profile["enable_exploration_graph"] or scope.max_requests_budget or scope.requests_per_second:
+            self.governor = RequestGovernor(
+                max_requests=scope.max_requests_budget or self.profile["max_requests_budget"],
+                requests_per_second=scope.requests_per_second,
+            )
+        self.exploration_graph: Optional[DualExplorationGraph] = (
+            DualExplorationGraph(scope.target_url) if self.profile["enable_exploration_graph"] else None
+        )
+        self.ledger: Optional[AuditLedger] = (
+            AuditLedger(str(Path(report_output_dir) / "vapt_ledger.sqlite3"))
+            if self.profile["enable_sqlite_ledger"]
+            else None
+        )
+
         # Pipeline state
         self.recon_data: Optional[ReconData] = None
         self.mapped_endpoints: List[ServiceEndpoint] = []
@@ -66,11 +86,12 @@ class VAPTOrchestrator:
 
     async def run(self) -> AssessmentReport:
         start_time = time.time()
-        profile_label = "SAFE / NORMAL" if self.scope.safe_mode else "DEEP / AGGRESSIVE"
+        profile_label = self.profile["label"].upper()
         self._emit("SYSTEM", f"Initializing VAPT Pipeline [{profile_label}] for {self.scope.target_url}", {
             "target": self.scope.target_url,
             "safe_mode": self.scope.safe_mode,
-            "scan_profile": "safe" if self.scope.safe_mode else "deep",
+            "scan_mode": self.scope.scan_mode,
+            "scan_profile": self.profile["name"],
         })
 
         # =========================================================================
@@ -121,7 +142,7 @@ class VAPTOrchestrator:
         })
 
         # =========================================================================
-        # WAVE 3: PARALLEL SPECIALIST AGENTS EXECUTION
+        # WAVE 3: PARALLEL SPECIALIST AGENTS EXECUTION (+ CLOSED-LOOP IN INTENSIVE MODE)
         # =========================================================================
         rem_sec = 1 if self.transport else max(3, int(est_sec * 0.6))
         self._emit("PROGRESS", f"Phase 3/5 (65%) | Probing attack vectors in parallel | Est. Remaining: ~{rem_sec}s", {"phase": 3, "pct": 65, "eta_sec": rem_sec})
@@ -130,8 +151,27 @@ class VAPTOrchestrator:
         auth_agent = AuthSecAgent(self.scope, self.vault, self.brain, transport=self.transport)
         net_agent = NetworkInfraAgent(self.scope, self.vault, self.brain, transport=self.transport)
         ai_agent = AISecurityAgent(self.scope, self.vault, self.brain, transport=self.transport)
+        if self.governor is not None:
+            for ag in (web_agent, auth_agent, net_agent, ai_agent):
+                ag.governor = self.governor
 
-        # Concurrently execute specialist agents
+        # Populate Asset Graph in Intensive Mode
+        if self.exploration_graph is not None:
+            self.exploration_graph.upsert_asset(
+                node_id=f"host:{self.recon_data.target_domain}",
+                asset_type="host",
+                label=self.recon_data.target_domain,
+                metadata={"waf": self.recon_data.waf_detected, "technologies": self.recon_data.technologies},
+            )
+            for ep in self.mapped_endpoints:
+                self.exploration_graph.upsert_asset(
+                    node_id=f"ep:{ep.method}:{ep.url}",
+                    asset_type="endpoint",
+                    label=f"{ep.method} {ep.url}",
+                    metadata={"category": ep.surface_category, "params": ep.parameters, "auth_required": ep.auth_required},
+                )
+
+        # Concurrently execute specialist agents (Round 1)
         agent_tasks = [
             web_agent.execute(self.mapped_endpoints),
             auth_agent.execute(self.mapped_endpoints),
@@ -141,11 +181,77 @@ class VAPTOrchestrator:
 
         results = await asyncio.gather(*agent_tasks, return_exceptions=True)
 
-        for res in results:
+        root_step_id = None
+        for agent_name, res in zip(("WebVulnAgent", "AuthSecAgent", "NetworkInfraAgent", "AISecurityAgent"), results):
             if isinstance(res, list):
                 self.raw_findings.extend(res)
+                if self.exploration_graph is not None:
+                    sid = self.exploration_graph.record_step(
+                        round_num=1,
+                        agent=agent_name,
+                        intent="initial_full_sweep",
+                        target_asset_id=f"host:{self.recon_data.target_domain}",
+                        reason=f"Round 1 sweep across {len(self.mapped_endpoints)} mapped endpoints",
+                        outcome=f"{len(res)} candidate finding(s)",
+                        findings_count=len(res),
+                        evidence_hashes=[f.evidence.proof_hash for f in res if f.evidence],
+                    )
+                    if root_step_id is None:
+                        root_step_id = sid
             elif isinstance(res, Exception):
                 self._emit("WARN", f"Agent encountered execution exception: {str(res)}", {})
+
+        # Intensive (3rd Mode): Closed-loop adaptive follow-up rounds driven by discovered clues
+        if self.exploration_graph is not None and self.profile["max_planner_rounds"] > 1:
+            seen_followup_targets = set()
+            for r_num in range(2, self.profile["max_planner_rounds"] + 1):
+                if self.governor and self.governor.summary()["budget_exhausted"]:
+                    self._emit("GOVERNOR", "Request budget reached; halting closed-loop follow-up rounds.", self.governor.summary())
+                    break
+
+                followup_auth = [
+                    ep for ep in self.mapped_endpoints
+                    if (ep.auth_required or ep.surface_category in ("AUTH", "ADMIN"))
+                    and f"auth:{ep.url}" not in seen_followup_targets
+                ]
+                followup_inject = [
+                    ep for ep in self.mapped_endpoints
+                    if any(f.affected_url == ep.url and f.category in ("INJECTION", "INFO_DISCLOSURE", "SENSITIVE_FILE") for f in self.raw_findings)
+                    and f"inj:{ep.url}" not in seen_followup_targets
+                ]
+
+                round_tasks = []
+                round_meta = []
+                if followup_auth:
+                    for ep in followup_auth:
+                        seen_followup_targets.add(f"auth:{ep.url}")
+                    round_tasks.append(auth_agent.execute(followup_auth))
+                    round_meta.append(("AuthSecAgent", "clue_driven_auth_escalation", f"{len(followup_auth)} auth/admin/403 endpoints"))
+                if followup_inject:
+                    for ep in followup_inject:
+                        seen_followup_targets.add(f"inj:{ep.url}")
+                    round_tasks.append(web_agent.execute(followup_inject))
+                    round_meta.append(("WebVulnAgent", "clue_driven_injection_deepen", f"{len(followup_inject)} error/injection-clue endpoints"))
+
+                if not round_tasks:
+                    break
+
+                self._emit("PLANNER", f"Round {r_num}: Dispatching {len(round_tasks)} clue-driven follow-up intent(s)...", {})
+                follow_res = await asyncio.gather(*round_tasks, return_exceptions=True)
+                for (ag_name, intent_name, reason_txt), res in zip(round_meta, follow_res):
+                    if isinstance(res, list):
+                        self.raw_findings.extend(res)
+                        self.exploration_graph.record_step(
+                            round_num=r_num,
+                            agent=ag_name,
+                            intent=intent_name,
+                            target_asset_id=f"host:{self.recon_data.target_domain}",
+                            reason=reason_txt,
+                            outcome=f"{len(res)} follow-up candidate(s)",
+                            parent_step_id=root_step_id,
+                            findings_count=len(res),
+                            evidence_hashes=[f.evidence.proof_hash for f in res if f.evidence],
+                        )
 
         self._emit("WAVE 3", f"Specialist testing complete. {len(self.raw_findings)} raw findings harvested.", {
             "raw_findings_count": len(self.raw_findings)
@@ -195,6 +301,12 @@ class VAPTOrchestrator:
         # WAVE 5: CVSS SCORING & EXECUTIVE REPORT GENERATION
         # =========================================================================
         self._emit("WAVE 5", "Generating CVSS v3.1 scores, remediation roadmap, and multi-format reports...", {})
+        exploration_summary = None
+        if self.exploration_graph is not None:
+            exploration_summary = self.exploration_graph.summary()
+            exploration_summary["governor"] = self.governor.summary() if self.governor else None
+            exploration_summary["ledger_path"] = str(self.ledger.db_path) if self.ledger else None
+
         reporter = ReporterAgent(output_dir=self.report_output_dir)
         self.final_report = reporter.generate_report(
             scope=self.scope,
@@ -203,7 +315,21 @@ class VAPTOrchestrator:
             findings=self.verified_findings,
             threat_model=self.threat_model,
             ai_runtime_summary=self.brain.get_status_summary(),
+            exploration_summary=exploration_summary,
         )
+
+        if self.ledger is not None:
+            self.ledger.save_assessment(
+                report_id=self.final_report.report_id,
+                target_url=self.scope.target_url,
+                scan_mode=self.scope.scan_mode,
+                generated_at=self.final_report.generated_at.isoformat(),
+                total_findings=len(self.verified_findings),
+                coverage_rate=self.final_report.summary.coverage_rate,
+                findings=self.verified_findings,
+                ai_runtime_summary=self.final_report.ai_runtime_summary,
+                exploration_summary=exploration_summary,
+            )
 
         elapsed = round(time.time() - start_time, 2)
         self._emit("SUCCESS", f"VAPT Pipeline Complete in {elapsed}s. Report generated: {self.final_report.report_id}", {

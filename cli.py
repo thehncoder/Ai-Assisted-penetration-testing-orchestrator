@@ -79,16 +79,34 @@ def start_mock_server_process(port: int = 8877):
     return proc
 
 
-async def run_pipeline(target_url: str, safe_mode: bool = True, concurrency: int = 5, transport: Optional[Any] = None):
+async def run_pipeline(
+    target_url: str,
+    safe_mode: bool = True,
+    scan_mode: str = "",
+    concurrency: int = 5,
+    transport: Optional[Any] = None,
+    max_requests: Optional[int] = None,
+    rps: Optional[float] = None,
+):
+    effective_mode = (scan_mode or ("safe" if safe_mode else "deep")).lower()
+    mode_labels = {
+        "safe": ("SAFE / NORMAL", "green"),
+        "deep": ("DEEP / AGGRESSIVE", "yellow"),
+        "intensive": ("INTENSIVE / AUTONOMOUS (3RD MODE)", "red"),
+    }
+    mode_txt, mode_col = mode_labels.get(effective_mode, ("SAFE / NORMAL", "green"))
     print(BANNER, flush=True)
     print(colored("=" * 72, "dark_grey"), flush=True)
-    print(f" Target: {colored(target_url, 'white', attrs=['bold'])} | Safe Mode: {colored(str(safe_mode), 'green')} | Concurrency: {concurrency}", flush=True)
+    print(f" Target: {colored(target_url, 'white', attrs=['bold'])} | Mode: {colored(mode_txt, mode_col, attrs=['bold'])} | Concurrency: {concurrency}", flush=True)
     print(colored("=" * 72, "dark_grey") + "\n", flush=True)
 
     scope = TargetScope(
         target_url=target_url,
-        safe_mode=safe_mode,
-        concurrency_limit=concurrency
+        safe_mode=(effective_mode == "safe"),
+        scan_mode=effective_mode,
+        concurrency_limit=concurrency,
+        max_requests_budget=max_requests,
+        requests_per_second=rps,
     )
 
     orchestrator = VAPTOrchestrator(scope=scope, event_callback=telemetry_handler, transport=transport)
@@ -102,7 +120,11 @@ async def run_pipeline(target_url: str, safe_mode: bool = True, concurrency: int
     summary_rows = [
         ["Report ID", report.report_id],
         ["Target URL", report.target.target_url],
-        ["Scan Profile", colored("SAFE / NORMAL" if report.target.safe_mode else "DEEP / AGGRESSIVE", "green" if report.target.safe_mode else "yellow", attrs=["bold"])],
+        ["Scan Profile", colored(
+            {"safe": "SAFE / NORMAL", "deep": "DEEP / AGGRESSIVE", "intensive": "INTENSIVE / AUTONOMOUS"}.get(report.target.scan_mode, "SAFE / NORMAL"),
+            {"safe": "green", "deep": "yellow", "intensive": "red"}.get(report.target.scan_mode, "green"),
+            attrs=["bold"],
+        )],
         ["Surface Coverage Rate", f"{report.summary.coverage_rate}%"],
         ["Average CVSS Base Score", f"{report.summary.mean_cvss} / 10.0"],
         ["Total Verified Findings", report.summary.total_findings],
@@ -242,45 +264,51 @@ def interactive_menu():
         print(colored("=" * 72, "dark_grey"), flush=True)
         print(colored("  🕹️  AI PENETRATION TESTING CONSOLE • BY HARSHIT NIGAM", "cyan", attrs=["bold"]), flush=True)
         print(colored("=" * 72, "dark_grey") + "\n", flush=True)
-        print(colored("  [1] 🛡️  Scan Target in Safe Mode (Recommended - Non-destructive)", "green", attrs=["bold"]), flush=True)
-        print(colored("  [2] ⚡  Scan Target in Deep / Intensive Mode (Full vector depth)", "yellow", attrs=["bold"]), flush=True)
-        print(colored("  [3] 🎯  Run Built-in Safe Testbed Microservice (Instant Trial Demo)", "cyan", attrs=["bold"]), flush=True)
-        print(colored("  [4] 🔄  Run Security Regression Audit (Validate bug fixes from report)", "magenta", attrs=["bold"]), flush=True)
-        print(colored("  [5] 📖  Help & User Manual (How to use & interpret results)", "white", attrs=["bold"]), flush=True)
+        print(colored("  [1] 🛡️  Scan Target in Safe / Normal Mode (Light baseline)", "green", attrs=["bold"]), flush=True)
+        print(colored("  [2] ⚡  Scan Target in Deep / Aggressive Mode (Full vector depth)", "yellow", attrs=["bold"]), flush=True)
+        print(colored("  [3] 🔥  Scan Target in Intensive / Autonomous Mode (3rd Mode: Graph + Loop + Ledger)", "red", attrs=["bold"]), flush=True)
+        print(colored("  [4] 🎯  Run Built-in Safe Testbed Microservice (Instant Trial Demo)", "cyan", attrs=["bold"]), flush=True)
+        print(colored("  [5] 🔄  Run Security Regression Audit (Validate bug fixes from report)", "magenta", attrs=["bold"]), flush=True)
+        print(colored("  [6] 📖  Help & User Manual (How to use & interpret results)", "white", attrs=["bold"]), flush=True)
         print(colored("  [0] ❌  Exit", "dark_grey"), flush=True)
         print("\n" + colored("=" * 72, "dark_grey"), flush=True)
 
-        choice = input("\nSelect an option [0-5]: ").strip()
+        choice = input("\nSelect an option [0-6]: ").strip()
 
         if choice == "1":
             url = input("\nEnter target URL (e.g. https://example.com or http://localhost:3000): ").strip()
             if url:
-                asyncio.run(run_pipeline(target_url=url, safe_mode=True))
+                asyncio.run(run_pipeline(target_url=url, safe_mode=True, scan_mode="safe"))
                 input(colored("\nScan complete. Press Enter to return to menu...", "cyan"))
         elif choice == "2":
-            url = input("\nEnter target URL for Deep Scan (Authorized targets only!): ").strip()
+            url = input("\nEnter target URL for Deep / Aggressive Scan (Authorized targets only!): ").strip()
             if url:
-                asyncio.run(run_pipeline(target_url=url, safe_mode=False))
+                asyncio.run(run_pipeline(target_url=url, safe_mode=False, scan_mode="deep", concurrency=12))
                 input(colored("\nScan complete. Press Enter to return to menu...", "cyan"))
         elif choice == "3":
+            url = input("\nEnter target URL for Intensive / Autonomous Scan (Authorized targets only!): ").strip()
+            if url:
+                asyncio.run(run_pipeline(target_url=url, safe_mode=False, scan_mode="intensive", concurrency=16))
+                input(colored("\nScan complete. Press Enter to return to menu...", "cyan"))
+        elif choice == "4":
             import httpx
             from mock_target.app import app as mock_app
             transport = httpx.ASGITransport(app=mock_app)
-            asyncio.run(run_pipeline(target_url="http://127.0.0.1:8877", safe_mode=True, transport=transport))
+            asyncio.run(run_pipeline(target_url="http://127.0.0.1:8877", safe_mode=True, scan_mode="safe", transport=transport))
             input(colored("\nTrial run complete. Press Enter to return to menu...", "cyan"))
-        elif choice == "4":
+        elif choice == "5":
             rep = input("\nEnter path to previous report JSON (e.g. reports/vapt_report_...json): ").strip()
             if rep:
                 override = input("Enter target override URL (press Enter to keep original target): ").strip()
                 asyncio.run(run_regression(rep, target_override=override if override else None))
                 input(colored("\nRegression complete. Press Enter to return to menu...", "cyan"))
-        elif choice == "5":
+        elif choice == "6":
             print_help_manual()
         elif choice in ["0", "exit", "quit", "q"]:
             print(colored("\nExiting. Stay secure!\n", "green"), flush=True)
             break
         else:
-            print(colored("\nInvalid choice. Please select 0, 1, 2, 3, 4, or 5.", "red"), flush=True)
+            print(colored("\nInvalid choice. Please select 0-6.", "red"), flush=True)
 
 
 def main():
@@ -291,8 +319,11 @@ def main():
     parser = argparse.ArgumentParser(description="AI-Assisted Penetration Testing Orchestrator CLI")
     parser.add_argument("--target", "-t", type=str, default="http://127.0.0.1:8877", help="Target URL or domain to audit")
     parser.add_argument("--mock-target", action="store_true", help="Launch built-in safe vulnerable testbed and audit it")
-    parser.add_argument("--unsafe", action="store_true", help="Disable non-destructive safe mode")
-    parser.add_argument("--safe-mode", action="store_true", default=True, help="Enforce non-destructive safe mode (default: True)")
+    parser.add_argument("--mode", choices=["safe", "deep", "intensive"], default=None, help="Scan profile: safe, deep, or intensive (3rd mode)")
+    parser.add_argument("--unsafe", action="store_true", help="Alias for --mode deep")
+    parser.add_argument("--safe-mode", action="store_true", default=True, help="Enforce safe mode when --mode is omitted")
+    parser.add_argument("--max-requests", type=int, default=None, help="Optional request cap (noise governor)")
+    parser.add_argument("--rps", type=float, default=None, help="Optional requests-per-second pacing limit")
     parser.add_argument("--concurrency", "-c", type=int, default=5, help="Number of concurrent agent workers")
     parser.add_argument("--regression", "-r", type=str, default=None, help="Path to prior report JSON for remediation regression verification")
     parser.add_argument("--dashboard", action="store_true", help="Launch local dark-mode web dashboard (127.0.0.1)")
@@ -320,11 +351,15 @@ def main():
     if args.regression:
         asyncio.run(run_regression(args.regression, target_override=target if args.target != "http://127.0.0.1:8877" else None))
     else:
+        selected_mode = args.mode or ("deep" if args.unsafe else "safe")
         asyncio.run(run_pipeline(
             target_url=target,
-            safe_mode=not args.unsafe,
+            safe_mode=(selected_mode == "safe"),
+            scan_mode=selected_mode,
             concurrency=args.concurrency,
-            transport=transport
+            transport=transport,
+            max_requests=args.max_requests,
+            rps=args.rps,
         ))
 
 

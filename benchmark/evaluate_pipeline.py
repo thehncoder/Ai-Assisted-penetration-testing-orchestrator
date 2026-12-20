@@ -262,9 +262,17 @@ def _build_mock_llm_brain() -> AIBrain:
     without external API costs. Explicitly labeled as simulated_llm_http_transport.
     """
     def _mock_openai_handler(request: httpx.Request) -> httpx.Response:
+        import re
         body = json.loads(request.read().decode("utf-8"))
-        user_payload = json.loads(body["messages"][1]["content"])
-        oracle = user_payload["deterministic_oracle"]
+        content = body["messages"][1]["content"]
+        fence = re.search(r"<untrusted_target_data[^>]*>\s*(\{.*?\})\s*</untrusted_target_data>", content, re.DOTALL)
+        meta_idx = content.find("Trusted local metadata:")
+        user_payload = json.loads(fence.group(1)) if fence else json.loads(content)
+        oracle = (
+            json.loads(content[meta_idx + len("Trusted local metadata:"):].strip())["deterministic_oracle"]
+            if meta_idx != -1
+            else user_payload["deterministic_oracle"]
+        )
         cwe_map = {
             "SQLI": "CWE-89",
             "XSS": "CWE-79",

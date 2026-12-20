@@ -4,6 +4,7 @@ Probes for IDOR (Broken Object Level Authorization), JWT tampering,
 and unauthenticated administrative route access.
 """
 
+from urllib.parse import urlparse
 from typing import List, Dict, Any, Optional
 import httpx
 from agents.base_agent import BaseAgent
@@ -191,6 +192,58 @@ if not user_record:
                                         verified_by_gate=False,
                                     ))
                                     break
+
+                        # Intensive (3rd Mode): Reverse-proxy & path-normalization auth bypass checks (CWE-863)
+                        if self.scope.scan_mode == "intensive":
+                            parsed_ep = urlparse(ep.url)
+                            ep_path = parsed_ep.path or "/"
+                            base_origin = f"{parsed_ep.scheme}://{parsed_ep.netloc}"
+                            bypass_probes = [
+                                ("X-Original-URL", base_origin, {"X-Original-URL": ep_path}),
+                                ("X-Rewrite-URL", base_origin, {"X-Rewrite-URL": ep_path}),
+                                ("trailing-slash", f"{ep.url.rstrip('/')}/", {}),
+                                ("dot-segment", f"{base_origin}{ep_path.rstrip('/')}/.", {}),
+                            ]
+                            for bypass_label, bypass_url, bypass_hdrs in bypass_probes:
+                                b_res = await self._send_request(client, ep.method, bypass_url, headers=bypass_hdrs)
+                                if b_res is not None and b_res.status_code == 200:
+                                    b_lower = b_res.text.lower()
+                                    if any(k in b_lower for k in ["jwt_signing_key", "admin_config", "admin_dashboard", '"api_keys"', '"is_admin": true', "admin panel", "system_env"]):
+                                        evidence = self.record_finding_evidence(
+                                            method=ep.method,
+                                            url=bypass_url,
+                                            status_code=b_res.status_code,
+                                            payload=f"Auth Bypass Probe ({bypass_label})",
+                                            response_body=b_res.text,
+                                            headers=bypass_hdrs or None,
+                                        )
+                                        cvss = CVSSEngine.get_template_metrics("auth")
+                                        findings.append(VulnerabilityFinding(
+                                            finding_id=f"VULN-PBYPASS-{len(findings)+1:03d}",
+                                            title=f"Reverse-Proxy / Path-Normalization Auth Bypass ({bypass_label}) on {ep.url}",
+                                            severity=cvss.severity,
+                                            category="BROKEN_ACCESS_CONTROL",
+                                            owasp_top10="A01:2021-Broken Access Control",
+                                            cwe_id="CWE-863",
+                                            affected_url=ep.url,
+                                            http_method=ep.method,
+                                            affected_parameter=bypass_label,
+                                            cvss=cvss,
+                                            confidence=ConfidenceLevel.CERTAIN,
+                                            description=f"Protected route returned HTTP {res.status_code}, but bypass probe '{bypass_label}' returned HTTP 200 with privileged data.",
+                                            plain_english_summary="The front-door security check blocks the normal URL, but a slightly disguised header or path variant slips straight through to the admin endpoint.",
+                                            where_is_the_flaw=f"Path/header access control enforcement on '{ep.url}'.",
+                                            how_attacker_exploits=f"1. Normal request `{ep.url}` -> {res.status_code}.\n2. Probe `{bypass_label}` -> 200 with admin content.",
+                                            real_world_impact="Authentication/authorization bypass on privileged endpoints.",
+                                            reproduction_steps=[f"Compare standard {ep.url} vs {bypass_label} probe"],
+                                            kali_manual_verification=f"curl -s -i '{bypass_url}'" + (f" -H '{list(bypass_hdrs.keys())[0]}: {list(bypass_hdrs.values())[0]}'" if bypass_hdrs else ""),
+                                            evidence=evidence,
+                                            remediation_advice="Normalize paths prior to authorization checks and ignore untrusted X-Original-URL / X-Rewrite-URL headers from clients.",
+                                            discovered_by_agent=self.name,
+                                            reasoning_mode="heuristic",
+                                            verified_by_gate=False,
+                                        ))
+                                        break
                     if res is not None and res.status_code == 200:
                         lower_txt = res.text.lower()
                         # Reject false positives:

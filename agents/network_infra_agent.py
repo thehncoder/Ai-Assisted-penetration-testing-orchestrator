@@ -126,6 +126,51 @@ _DEEP_SENSITIVE_FILES: List[Tuple[str, str, str, re.Pattern]] = [
     ),
 ]
 
+_INTENSIVE_SENSITIVE_FILES: List[Tuple[str, str, str, re.Pattern]] = [
+    (
+        "/.well-known/openid-configuration",
+        "OpenID Connect Discovery Metadata (/.well-known/openid-configuration)",
+        "CWE-200",
+        re.compile(r'"issuer"\s*:.*"authorization_endpoint"\s*:', re.DOTALL),
+    ),
+    (
+        "/package.json",
+        "Exposed Node.js Manifest (/package.json)",
+        "CWE-200",
+        re.compile(r'"dependencies"\s*:\s*\{', re.DOTALL),
+    ),
+    (
+        "/composer.json",
+        "Exposed PHP Composer Manifest (/composer.json)",
+        "CWE-200",
+        re.compile(r'"require"\s*:\s*\{', re.DOTALL),
+    ),
+    (
+        "/requirements.txt",
+        "Exposed Python Dependencies (/requirements.txt)",
+        "CWE-200",
+        re.compile(r"(?m)^(fastapi|django|flask|requests|pydantic|sqlalchemy)[=<>!~]", re.IGNORECASE),
+    ),
+    (
+        "/Dockerfile",
+        "Exposed Dockerfile (/Dockerfile)",
+        "CWE-200",
+        re.compile(r"(?m)^FROM\s+\S+"),
+    ),
+    (
+        "/docker-compose.yml",
+        "Exposed Docker Compose Config (/docker-compose.yml)",
+        "CWE-200",
+        re.compile(r"(?m)^services\s*:", re.MULTILINE),
+    ),
+    (
+        "/.git/logs/HEAD",
+        "Exposed Git Commit Log (/.git/logs/HEAD)",
+        "CWE-527",
+        re.compile(r"[0-9a-f]{40}\s+[0-9a-f]{40}\s+"),
+    ),
+]
+
 _STACK_OR_SECRET_PATTERNS: List[Tuple[str, re.Pattern]] = [
     ("Python Traceback", re.compile(r"Traceback \(most recent call last\):")),
     ("AWS Access Key", re.compile(r"\bAKIA[0-9A-Z]{16}\b")),
@@ -153,7 +198,8 @@ class NetworkInfraAgent(BaseAgent):
         is_https = base_url.lower().startswith("https://")
 
         is_deep = not self.scope.safe_mode
-        profile = get_scan_profile(self.scope.safe_mode)
+        is_intensive = self.scope.scan_mode == "intensive"
+        profile = get_scan_profile(self.scope.safe_mode, self.scope.scan_mode)
 
         async with self.get_client(timeout=profile["probe_timeout"]) as client:
             # Test 1: Global Security Headers & Cookie Flags on Base Target
@@ -363,6 +409,8 @@ class NetworkInfraAgent(BaseAgent):
             sensitive_file_checks = list(_SENSITIVE_FILES)
             if is_deep:
                 sensitive_file_checks.extend(_DEEP_SENSITIVE_FILES)
+            if is_intensive:
+                sensitive_file_checks.extend(_INTENSIVE_SENSITIVE_FILES)
             for path, title, cwe_id, pattern in sensitive_file_checks:
                 file_url = f"{base_url}{path}"
                 f_res = await self._send_request(client, "GET", file_url, timeout=profile["probe_timeout"], follow_redirects=False)
@@ -403,6 +451,45 @@ class NetworkInfraAgent(BaseAgent):
                         evidence=evidence,
                         remediation_advice="Block public access to dotfiles, VCS directories, and internal diagnostic/actuator routes.",
                         remediation_code_sample="location ~ /\\.(env|git) { deny all; return 404; }",
+                        discovered_by_agent=self.name,
+                        reasoning_mode="heuristic",
+                        verified_by_gate=False,
+                    ))
+
+            # Intensive (3rd Mode): HEAD-only check for dangerous heapdump exposure (never downloads body)
+            if is_intensive:
+                hd_url = f"{base_url}/actuator/heapdump"
+                hd_res = await self._send_request(client, "HEAD", hd_url, timeout=profile["probe_timeout"], follow_redirects=False)
+                if hd_res is not None and hd_res.status_code == 200 and "octet-stream" in hd_res.headers.get("content-type", "").lower():
+                    evidence = self.record_finding_evidence(
+                        method="HEAD",
+                        url=hd_url,
+                        status_code=hd_res.status_code,
+                        payload="HEAD /actuator/heapdump",
+                        response_body="\n".join(f"{k}: {v}" for k, v in hd_res.headers.items()),
+                    )
+                    cvss = CVSSEngine.create_metrics(av="N", ac="L", pr="N", ui="N", s="U", c="H", i="N", a="N")
+                    findings.append(VulnerabilityFinding(
+                        finding_id=f"VULN-HEAP-{len(findings)+1:03d}",
+                        title="Exposed JVM Heapdump Endpoint (/actuator/heapdump)",
+                        severity=cvss.severity,
+                        category="SENSITIVE_FILE",
+                        owasp_top10="A05:2021-Security Misconfiguration",
+                        cwe_id="CWE-215",
+                        affected_url=hd_url,
+                        http_method="HEAD",
+                        affected_parameter="/actuator/heapdump",
+                        cvss=cvss,
+                        confidence=ConfidenceLevel.CERTAIN,
+                        description="HEAD check confirmed publicly accessible binary JVM heapdump endpoint.",
+                        plain_english_summary="The server exposes a raw memory dump containing passwords, tokens, and session secrets.",
+                        where_is_the_flaw=f"Spring Boot actuator route '{hd_url}'.",
+                        how_attacker_exploits="1. Request HEAD /actuator/heapdump -> 200 application/octet-stream.",
+                        real_world_impact="Critical disclosure of live runtime secrets and credentials.",
+                        reproduction_steps=[f"HEAD {hd_url}"],
+                        kali_manual_verification=f"curl -s -I '{hd_url}'",
+                        evidence=evidence,
+                        remediation_advice="Disable /actuator/heapdump exposure in production.",
                         discovered_by_agent=self.name,
                         reasoning_mode="heuristic",
                         verified_by_gate=False,

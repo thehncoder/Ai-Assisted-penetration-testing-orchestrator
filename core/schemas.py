@@ -8,7 +8,7 @@ from typing import List, Dict, Optional, Any
 from datetime import datetime, timezone
 import hashlib
 import json
-from pydantic import BaseModel, Field, HttpUrl, field_validator
+from pydantic import BaseModel, Field, HttpUrl, field_validator, model_validator
 
 
 def _utc_now() -> datetime:
@@ -40,10 +40,13 @@ class TargetScope(BaseModel):
     target_url: str = Field(..., description="Target base URL or domain")
     allowed_domains: List[str] = Field(default_factory=list, description="Domains within testing scope")
     excluded_paths: List[str] = Field(default_factory=lambda: ["/logout", "/delete-account", "/admin/wipe"], description="Forbidden paths")
-    safe_mode: bool = Field(default=True, description="Enforce non-destructive payloads")
+    safe_mode: bool = Field(default=True, description="Enforce non-destructive baseline profile")
+    scan_mode: str = Field(default="", description="Explicit scan profile: 'safe', 'deep', or 'intensive'")
     max_depth: int = Field(default=3, description="Crawl & spider depth")
     concurrency_limit: int = Field(default=5, description="Concurrent agent workers")
     custom_headers: Dict[str, str] = Field(default_factory=dict, description="Headers for authenticated testing")
+    max_requests_budget: Optional[int] = Field(default=None, description="Optional request cap (noise governor)")
+    requests_per_second: Optional[float] = Field(default=None, description="Optional pacing limit (RPS)")
 
     @field_validator("target_url")
     @classmethod
@@ -52,6 +55,22 @@ class TargetScope(BaseModel):
         if not (v.startswith("http://") or v.startswith("https://")):
             v = f"http://{v}"
         return v
+
+    @model_validator(mode="after")
+    def sync_scan_mode(self):
+        m = (self.scan_mode or "").strip().lower()
+        if m == "intensive":
+            self.scan_mode = "intensive"
+            self.safe_mode = False
+        elif m == "deep":
+            self.scan_mode = "deep"
+            self.safe_mode = False
+        elif m == "safe":
+            self.scan_mode = "safe"
+            self.safe_mode = True
+        else:
+            self.scan_mode = "safe" if self.safe_mode else "deep"
+        return self
 
 
 class DiscoveredService(BaseModel):
@@ -216,5 +235,6 @@ class AssessmentReport(BaseModel):
     quality_gates: List[QualityGateResult]
     threat_model: Optional[Dict[str, Any]] = None
     ai_runtime_summary: Optional[Dict[str, Any]] = None
+    exploration_summary: Optional[Dict[str, Any]] = None
     findings: List[VulnerabilityFinding]
     remediation_plan: List[Dict[str, Any]]

@@ -30,7 +30,7 @@ DEFAULT_LLM_BASE_URLS = {
     "gemini": "https://generativelanguage.googleapis.com",
 }
 
-# Scan Profile Settings (safe_mode=True -> "safe", safe_mode=False -> "deep")
+# Scan Profile Settings (safe | deep | intensive)
 SCAN_PROFILES = {
     "safe": {
         "name": "safe",
@@ -41,6 +41,10 @@ SCAN_PROFILES = {
         "semaphore_limit": 10,
         "probe_timeout": 3.0,
         "max_depth_cap": 4,
+        "max_requests_budget": 1000,
+        "max_planner_rounds": 1,
+        "enable_exploration_graph": False,
+        "enable_sqlite_ledger": False,
     },
     "deep": {
         "name": "deep",
@@ -51,9 +55,30 @@ SCAN_PROFILES = {
         "semaphore_limit": 20,
         "probe_timeout": 5.0,
         "max_depth_cap": 6,
+        "max_requests_budget": 3000,
+        "max_planner_rounds": 1,
+        "enable_exploration_graph": False,
+        "enable_sqlite_ledger": False,
+    },
+    "intensive": {
+        "name": "intensive",
+        "label": "Intensive / Autonomous (3rd Mode)",
+        "max_crawl_urls": 250,
+        "max_js_bundles": 60,
+        "max_params": 40,
+        "semaphore_limit": 25,
+        "probe_timeout": 6.0,
+        "max_depth_cap": 8,
+        "max_requests_budget": 6000,
+        "max_planner_rounds": 3,
+        "enable_exploration_graph": True,
+        "enable_sqlite_ledger": True,
     },
 }
 
 
-def get_scan_profile(safe_mode: bool) -> dict:
+def get_scan_profile(safe_mode: bool = True, scan_mode: str = "") -> dict:
+    mode = (scan_mode or "").strip().lower()
+    if mode in SCAN_PROFILES:
+        return dict(SCAN_PROFILES[mode])
     return dict(SCAN_PROFILES["safe" if safe_mode else "deep"])

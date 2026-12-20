@@ -44,7 +44,10 @@ class ScanRequest(BaseModel):
     target_url: str = Field(default="http://127.0.0.1:8877")
     use_mock_target: bool = Field(default=True)
     safe_mode: bool = Field(default=True)
-    concurrency: int = Field(default=5, ge=1, le=20)
+    scan_mode: str = Field(default="")
+    concurrency: int = Field(default=5, ge=1, le=25)
+    max_requests_budget: Optional[int] = Field(default=None, ge=1, le=50000)
+    requests_per_second: Optional[float] = Field(default=None, gt=0, le=500)
 
 
 class RegressionRequest(BaseModel):
@@ -125,7 +128,7 @@ def create_dashboard_app(reports_dir: Optional[Path] = None) -> FastAPI:
                 "generated_at": data.get("generated_at"),
                 "target_url": (data.get("target") or {}).get("target_url", "unknown"),
                 "summary": data.get("summary"),
-                "scan_profile": "safe" if (data.get("target") or {}).get("safe_mode", True) else "deep",
+                "scan_profile": (data.get("target") or {}).get("scan_mode") or ("safe" if (data.get("target") or {}).get("safe_mode", True) else "deep"),
                 "reasoning_mode": ai_sum.get("active_mode", "heuristic"),
                 "provider": ai_sum.get("configured_provider", "heuristic"),
                 "redactions_applied": ai_sum.get("redactions_applied", 0),
@@ -177,10 +180,16 @@ def create_dashboard_app(reports_dir: Optional[Path] = None) -> FastAPI:
                     from mock_target.app import app as mock_app
                     transport = httpx.ASGITransport(app=mock_app)
 
+                selected_mode = req.scan_mode.strip().lower() if req.scan_mode else ("safe" if req.safe_mode else "deep")
+                if selected_mode not in ("safe", "deep", "intensive"):
+                    selected_mode = "safe"
                 scope = TargetScope(
                     target_url=target_url,
-                    safe_mode=req.safe_mode,
+                    safe_mode=(selected_mode == "safe"),
+                    scan_mode=selected_mode,
                     concurrency_limit=req.concurrency,
+                    max_requests_budget=req.max_requests_budget,
+                    requests_per_second=req.requests_per_second,
                 )
 
                 def _cb(wave: str, msg: str, data: Dict[str, Any]):
@@ -486,10 +495,11 @@ _DASHBOARD_HTML = r"""<!DOCTYPE html>
           <select id="scan-profile" onchange="updateProfileNote()" style="background:#060b16; border:1px solid var(--border); color:var(--text); padding:7px 12px; border-radius:8px; font-size:13px;">
             <option value="safe" selected>Safe / Normal (light baseline, 50 URL crawl, 10 params)</option>
             <option value="deep">Deep / Aggressive (150 URLs, 40 JS bundles, 25 params, CRLF, Host Header, Verb Tampering, multi-cloud SSRF, extra dotfiles/backups)</option>
+            <option value="intensive">Intensive / Autonomous — 3rd Mode (250 URLs, 60 JS, 40 params, closed-loop planner, Dual Graph, SQLite Ledger, Budget Governor, proxy/path bypass, heapdump HEAD)</option>
           </select>
         </div>
         <div id="deep-warning" class="hidden" style="margin-bottom:12px; padding:10px 12px; border-radius:8px; background:rgba(249,115,22,0.12); border:1px solid rgba(249,115,22,0.4); color:#fdba74; font-size:12px;">
-          <strong>Deep / Aggressive Mode enabled:</strong> Sends high-coverage multi-vector probes (still non-destructive — no DoS, deletion, or brute force). Only run against systems you own or have explicit written authorization to test.
+          <strong>Extended Mode enabled:</strong> Sends high-coverage multi-vector probes (still non-destructive — no DoS, deletion, or brute force). Intensive mode also enables closed-loop follow-up rounds, dual asset/exploration graph, request budget governor, and SQLite audit ledger. Only run against authorized targets.
         </div>
         <div class="form-row">
           <input type="text" id="target-url" value="http://127.0.0.1:8877" disabled placeholder="https://authorized-target.example.com" />
@@ -561,8 +571,8 @@ function toggleTargetInput() {
 }
 
 function updateProfileNote() {
-  const isDeep = document.getElementById("scan-profile").value === "deep";
-  document.getElementById("deep-warning").classList.toggle("hidden", !isDeep);
+  const isExtended = document.getElementById("scan-profile").value !== "safe";
+  document.getElementById("deep-warning").classList.toggle("hidden", !isExtended);
 }
 
 async function loadHealth() {
@@ -607,7 +617,7 @@ async function loadReports() {
   tbody.innerHTML = reports.map(r => {
     const s = r.summary || {};
     const prof = (r.scan_profile || "safe").toUpperCase();
-    const profCls = prof === "DEEP" ? "b-HIGH" : "b-INFO";
+    const profCls = prof === "INTENSIVE" ? "b-CRITICAL" : (prof === "DEEP" ? "b-HIGH" : "b-INFO");
     return `<tr>
       <td><code>${esc(r.report_id)}</code></td>
       <td>${esc(r.target_url)}</td>
@@ -631,6 +641,7 @@ async function inspectReport(filename) {
 
   const meta = document.getElementById("detail-meta");
   meta.classList.remove("hidden");
+  const ex = r.exploration_summary;
   meta.innerHTML = `
     <h2>Evidence &amp; Runtime Summary</h2>
     <div class="muted">Provider: <code>${esc(r.ai_runtime_summary?.configured_provider || "heuristic")}</code> |
@@ -638,6 +649,13 @@ async function inspectReport(filename) {
       Fallbacks: <strong>${esc(r.ai_runtime_summary?.llm_fallbacks ?? 0)}</strong> |
       Outbound Redactions: <strong>${esc(r.ai_runtime_summary?.redactions_applied ?? 0)}</strong>
     </div>
+    ${ex ? `<div class="muted" style="margin-top:6px;">
+      <strong>Exploration Graph:</strong> ${esc(ex.asset_nodes_count ?? 0)} asset nodes •
+      ${esc(ex.exploration_steps_count ?? 0)} steps •
+      ${esc(ex.planner_rounds_executed ?? 0)} rounds •
+      ${esc(ex.follow_up_steps_spawned ?? 0)} clue-driven follow-ups •
+      Requests used: <strong>${esc(ex.governor?.requests_sent ?? "—")}/${esc(ex.governor?.max_requests_budget ?? "∞")}</strong>
+    </div>` : ""}
   `;
 
   const findings = r.findings || [];
@@ -678,11 +696,12 @@ async function startScan() {
   btn.disabled = true;
   const useMock = document.getElementById("use-mock").checked;
   const targetUrl = document.getElementById("target-url").value.trim();
-  const isDeep = document.getElementById("scan-profile").value === "deep";
+  const modeVal = document.getElementById("scan-profile").value;
+  const concMap = {safe: 5, deep: 12, intensive: 16};
   const res = await fetch("/api/scan", {
     method: "POST",
     headers: {"Content-Type": "application/json"},
-    body: JSON.stringify({use_mock_target: useMock, target_url: targetUrl, safe_mode: !isDeep, concurrency: isDeep ? 12 : 5})
+    body: JSON.stringify({use_mock_target: useMock, target_url: targetUrl, safe_mode: modeVal === "safe", scan_mode: modeVal, concurrency: concMap[modeVal] || 5})
   });
   const d = await res.json();
   if (!res.ok) {

@@ -22,13 +22,15 @@ class BaseAgent(ABC):
         scope: TargetScope,
         vault: EvidenceVault,
         brain: AIBrain,
-        transport: Optional[httpx.AsyncBaseTransport] = None
+        transport: Optional[httpx.AsyncBaseTransport] = None,
+        governor: Optional[Any] = None,
     ):
         self.name = name
         self.scope = scope
         self.vault = vault
         self.brain = brain
         self.transport = transport
+        self.governor = governor
         self.findings: List[VulnerabilityFinding] = []
 
     DEFAULT_HEADERS = {
@@ -71,6 +73,11 @@ class BaseAgent(ABC):
         """Safely executes HTTP request with scope check, timeout, and error handling."""
         if not self.is_in_scope(url):
             return None
+
+        if self.governor is not None:
+            allowed = await self.governor.acquire()
+            if not allowed:
+                return None
 
         req_headers = dict(self.scope.custom_headers)
         if headers:

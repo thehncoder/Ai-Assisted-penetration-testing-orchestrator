@@ -29,7 +29,7 @@ class WebVulnAgent(BaseAgent):
         transport: Optional[httpx.AsyncBaseTransport] = None
     ):
         super().__init__("WebVulnAgent", scope, vault, brain, transport=transport)
-        self.profile = get_scan_profile(scope.safe_mode)
+        self.profile = get_scan_profile(scope.safe_mode, scope.scan_mode)
         self.semaphore = asyncio.Semaphore(self.profile["semaphore_limit"])
 
     async def _test_sqli_probe(self, client: httpx.AsyncClient, ep: ServiceEndpoint, param: str, payload: str) -> Optional[VulnerabilityFinding]:

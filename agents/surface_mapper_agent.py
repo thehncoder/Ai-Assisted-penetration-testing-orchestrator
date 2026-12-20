@@ -99,6 +99,27 @@ class SurfaceMapperAgent:
         "/graphql/console",
     ]
 
+    INTENSIVE_FUZZ_PATHS = [
+        "/api/v3",
+        "/api/v1/auth",
+        "/api/v2/admin",
+        "/api/internal/status",
+        "/api/system/info",
+        "/api/admin/audit",
+        "/admin/settings",
+        "/admin/audit",
+        "/console",
+        "/graphiql",
+        "/playground",
+        "/v1/models",
+        "/v1/chat/completions",
+        "/mcp",
+        "/.well-known/openid-configuration",
+        "/.well-known/security.txt",
+        "/crossdomain.xml",
+        "/clientaccesspolicy.xml",
+    ]
+
     def __init__(
         self,
         scope: TargetScope,
@@ -289,7 +310,7 @@ class SurfaceMapperAgent:
                 content_type=ep.content_type,
             )
 
-        profile = get_scan_profile(self.scope.safe_mode)
+        profile = get_scan_profile(self.scope.safe_mode, self.scope.scan_mode)
         max_depth = max(1, min(self.scope.max_depth or 3, profile["max_depth_cap"]))
         max_crawl_urls = profile["max_crawl_urls"]
         max_js_bundles = profile["max_js_bundles"]
@@ -420,6 +441,8 @@ class SurfaceMapperAgent:
             fuzz_paths = list(self.COMMON_FUZZ_PATHS)
             if not self.scope.safe_mode:
                 fuzz_paths.extend(p for p in self.DEEP_FUZZ_PATHS if p not in fuzz_paths)
+            if self.scope.scan_mode == "intensive":
+                fuzz_paths.extend(p for p in self.INTENSIVE_FUZZ_PATHS if p not in fuzz_paths)
             fuzz_tasks = [
                 self._fuzz_path(
                     client,

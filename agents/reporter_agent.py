@@ -37,6 +37,7 @@ class ReporterAgent:
         findings: List[VulnerabilityFinding],
         threat_model: Optional[Any] = None,
         ai_runtime_summary: Optional[Dict[str, Any]] = None,
+        exploration_summary: Optional[Dict[str, Any]] = None,
     ) -> AssessmentReport:
         # Calculate summary statistics
         crit = sum(1 for f in findings if f.severity == SeverityLevel.CRITICAL)
@@ -75,7 +76,12 @@ class ReporterAgent:
             posture = "SECURE / LOW RISK"
             narrative = "No critical or high-risk exploit vectors were discovered. Basic defense-in-depth hygiene should be maintained."
 
-        scan_profile = "SAFE / NORMAL" if scope.safe_mode else "DEEP / AGGRESSIVE"
+        mode_key = (scope.scan_mode or ("safe" if scope.safe_mode else "deep")).lower()
+        scan_profile = {
+            "safe": "SAFE / NORMAL",
+            "deep": "DEEP / AGGRESSIVE",
+            "intensive": "INTENSIVE / AUTONOMOUS (3RD MODE)",
+        }.get(mode_key, "SAFE / NORMAL")
         exec_overview = (
             f"Target System: {scope.target_url}\n"
             f"Scan Profile: {scan_profile}\n"
@@ -118,6 +124,7 @@ class ReporterAgent:
             quality_gates=quality_gates,
             threat_model=threat_model.model_dump() if hasattr(threat_model, 'model_dump') else threat_model,
             ai_runtime_summary=ai_runtime_summary,
+            exploration_summary=exploration_summary,
             findings=sorted_findings,
             remediation_plan=remediation_plan
         )

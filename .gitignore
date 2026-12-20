@@ -49,4 +49,5 @@ Thumbs.db
 reports/.latest_html.txt
 reports/vapt_report_*
 reports/regression_audit_*
+reports/*.sqlite3
 !reports/.gitkeep
